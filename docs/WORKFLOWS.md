@@ -23,4 +23,4 @@ Aucun workflow ancien ne doit être supprimé avant que son équivalent ait ét�
 
 ## État initial
 
-Aucun workflow opérationnel n'a encore été migré dans ce dépôt. Le dépôt doit être rendu privé avant l'ajout de code opérationnel utilisant `GH_PRIVATE_TOKEN`.
+Aucun workflow opérationnel n'a encore été migré dans ce dépôt. Le dépôt est public par décision du propriétaire. Le secret `GH_PRIVATE_TOKEN` doit être configuré dans les secrets Actions avant les opérations qui en ont besoin. Aucun workflow ne doit recevoir ce secret tant que son code et toutes ses actions tierces n'ont pas été examinés.
