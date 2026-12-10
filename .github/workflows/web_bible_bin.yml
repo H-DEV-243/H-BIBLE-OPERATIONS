@@ -1,0 +1,118 @@
+name: "Web : Bible dans les .bin, analyser, fusionner"
+
+# Ne s'exécute que sur la branche maj-test (comme notes_actions).
+# Analyse la branche feat/web-bible-bin de H_BIBLE contre main ; fusionne dans main
+# (avance rapide) seulement si aucun nouveau problème n'est introduit.
+# Aucune publication Google Play ni Web : le déploiement Web reste dans deploy_web.yml.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/web_bible_bin.yml'
+      - 'web_bible_bin_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  fusion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Candidat (feat/web-bible-bin)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'feat/web-bible-bin'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Analyser, comparer, fusionner
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git fetch origin main
+          git rev-parse origin/main > /tmp/res/main_sha.txt
+          git rev-parse HEAD > /tmp/res/candidat_sha.txt
+          git diff --name-only origin/main HEAD > /tmp/res/fichiers.txt
+          cat /tmp/res/fichiers.txt
+
+          # 1. Le candidat doit contenir main (avance rapide possible)
+          if git merge-base --is-ancestor origin/main HEAD; then echo "a_jour=oui" > /tmp/res/status.txt; else echo "a_jour=NON" > /tmp/res/status.txt; fi
+
+          # 2. Seuls les fichiers prévus doivent changer
+          UNEXPECTED=$(grep -v -x -e 'lib/services/database_helper.dart' -e 'lib/screens/chapter_view/chapter_data.dart' -e 'docs/ai/AI_CHANGELOG.md' -e 'docs/ai/CURRENT_STATE.md' -e 'AGENTS.md' /tmp/res/fichiers.txt | wc -l)
+          echo "fichiers_inattendus=$UNEXPECTED" >> /tmp/res/status.txt
+
+          # 3. Analyse Flutter du candidat, comparée à main
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 - <<'PY'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d (dont erreurs/avertissements : %d)' % (sum(new.values()), len(serious))]
+          for k in list(new)[:40]:
+              out.append('  NOUVEAU : %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          PY
+          cat /tmp/res/compare.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "a_jour=oui" /tmp/res/status.txt && grep -q "fichiers_inattendus=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          if [ "$GOOD" = "1" ]; then
+            git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats Web sans Firestore pour la Bible"
+          git push -f origin maj-results
