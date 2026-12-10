@@ -23,11 +23,11 @@ Les workflows utiliseront le secret GitHub Actions `GH_PRIVATE_TOKEN` pour accé
 
 Les permissions seront minimales et définies au niveau de chaque workflow/job. Les opérations qui modifient des branches devront vérifier explicitement le dépôt, la branche cible et les changements avant tout push.
 
-## État de sécurité — avant installation des workflows
+## Dépôt public et protection du token
 
-> **Action requise : rendre ce dépôt privé avant d'y transférer des workflows ou scripts opérationnels.** À la vérification initiale, GitHub indiquait que le dépôt était public. Comme ce dépôt est destiné à contenir des automatisations utilisant un jeton d'accès à des dépôts privés, ne pas y ajouter de code opérationnel tant que sa visibilité n'est pas passée à **Private**.
+Ce dépôt est volontairement **public** afin d'utiliser les runners GitHub Actions publics selon les conditions de GitHub. Le secret `GH_PRIVATE_TOKEN` doit être enregistré dans **Settings → Secrets and variables → Actions**. Sa valeur ne doit jamais être committée, affichée ni journalisée.
 
-Aucun secret n'est présent dans ce dépôt.
+Le fait qu'un secret soit masqué dans les logs ne protège pas contre un workflow malveillant qui l'utilise ou l'exfiltre. Chaque workflow doit donc être relu, limité aux opérations nécessaires et ne transmettre le token qu'aux étapes qui en ont besoin. Ne jamais exécuter du code externe/non fiable avec ce secret.
 
 ## Documentation
 
