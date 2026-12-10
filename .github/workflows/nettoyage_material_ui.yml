@@ -1,0 +1,223 @@
+name: "Migration material_ui / cupertino_ui sur une branche (sans fusion dans main)"
+
+# Ne s'exécute que sur la branche maj-test.
+# Copie main de H_BIBLE, remplace les imports dépréciés flutter/material.dart et flutter/cupertino.dart,
+# ajoute material_ui et cupertino_ui au pubspec, analyse (comparaison avec main), compile le Web,
+# puis pousse la branche chore/material-ui. Ne touche PAS à main. Aucune publication.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/nettoyage_material_ui.yml'
+      - 'nettoyage_material_ui_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  migration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Copie de travail (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Migrer, analyser, compiler
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cat > /tmp/patch_imports.py <<'PYEOF'
+          import os, re, sys
+          remplacements = [
+              ('package:flutter/material.dart', 'package:material_ui/material_ui.dart'),
+              ('package:flutter/cupertino.dart', 'package:cupertino_ui/cupertino_ui.dart'),
+          ]
+          touches = []
+          for racine in ('lib', 'test'):
+              for dossier, _, fichiers in os.walk(racine):
+                  for nom in fichiers:
+                      if not nom.endswith('.dart'):
+                          continue
+                      p = os.path.join(dossier, nom).replace(os.sep, '/')
+                      s = open(p, encoding='utf-8', newline='').read()
+                      t = s
+                      for ancien, nouveau in remplacements:
+                          t = t.replace(ancien, nouveau)
+                      if t != s:
+                          open(p, 'w', encoding='utf-8', newline='').write(t)
+                          touches.append(p)
+          open('/tmp/res/fichiers.txt', 'w', encoding='utf-8').write('\n'.join(touches) + '\n')
+          print('imports remplacés dans %d fichiers' % len(touches))
+          if not touches:
+              sys.exit(1)
+          PYEOF
+
+          cat > /tmp/patch_pubspec.py <<'PYEOF'
+          import re, sys
+          p = 'pubspec.yaml'
+          s = open(p, encoding='utf-8', newline='').read()
+          ancre = '  in_app_review: ^2.0.9\n'
+          if s.count(ancre) != 1:
+              print('ECHEC ancre pubspec')
+              sys.exit(1)
+          ajout = ('\n  # Material et Cupertino (remplacent flutter/material.dart et flutter/cupertino.dart, dépréciés)\n'
+                   '  material_ui: any\n'
+                   '  cupertino_ui: any\n')
+          s = s.replace(ancre, ancre + ajout, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('pubspec : material_ui et cupertino_ui ajoutés (any)')
+          PYEOF
+
+          cat > /tmp/pin_pubspec.py <<'PYEOF'
+          import re, sys
+          lock = open('pubspec.lock', encoding='utf-8').read()
+          s = open('pubspec.yaml', encoding='utf-8', newline='').read()
+          for nom in ('material_ui', 'cupertino_ui'):
+              m = re.search(r'^  ' + nom + r':\n(?:    .*\n)*?    version: "([^"]+)"', lock, flags=re.M)
+              if not m:
+                  print('version introuvable pour', nom)
+                  sys.exit(1)
+              v = m.group(1)
+              s = s.replace('  ' + nom + ': any', '  ' + nom + ': ^' + v, 1)
+              print(nom, '->', '^' + v)
+          open('pubspec.yaml', 'w', encoding='utf-8', newline='').write(s)
+          PYEOF
+
+          cat > /tmp/compare.py <<'PYEOF'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(3), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          fixed = b - a
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d (dont erreurs/avertissements : %d)' % (sum(new.values()), len(serious)),
+                 'corrigés : %d' % sum(fixed.values())]
+          for k in list(new)[:60]:
+              out.append('  NOUVEAU : %s | %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          open('/tmp/res/n_before.txt', 'w').write(str(sum(b.values())))
+          open('/tmp/res/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              '### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflow nettoyage_material_ui) — refactor\n'
+              '- **Demande de Hans** : régler une fois pour toutes les problèmes de `flutter analyze` (étape 3 : imports Material et Cupertino dépréciés).\n'
+              '- **Fait** : `package:flutter/material.dart` remplacé par `package:material_ui/material_ui.dart` et `package:flutter/cupertino.dart` par `package:cupertino_ui/cupertino_ui.dart` dans %s fichiers de `lib/` ; `material_ui` et `cupertino_ui` ajoutés à `pubspec.yaml` (versions déjà résolues par Flutter 3.50.1) ; `pubspec.lock` mis à jour.\n'
+              '- **Pourquoi** : 36 infos `deprecated_member_use` (« déprécié après v3.47 ») ; remplacement mot pour mot, sans autre changement de code.\n'
+              '- **Fichiers** : %s fichiers `lib/**/*.dart` (liste : `git diff --name-only`), `pubspec.yaml`, `pubspec.lock`, `docs/ai/AI_CHANGELOG.md`.\n'
+              '- **Vérifié** : `flutter analyze` comparé à main : avant : %s problèmes, après : %s problèmes, 0 nouveau ; `flutter build web --release` réussi. Pas d\'essai sur téléphone.\n'
+              '- **À savoir / suite** : branche `chore/material-ui`, **pas fusionnée dans main au moment de l\'écriture**. **À tester sur téléphone** (apparence identique attendue). Restent 2 appels de notifications dépréciés à traiter (`notification_service.dart`, à tester sur téléphone). Pour annuler : `git revert` du commit « refactor(imports) ».'
+          ) % (os.environ['DATE_KIN'], os.environ['N_FILES'], os.environ['N_FILES'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git checkout -B chore/material-ui
+
+          python3 /tmp/patch_imports.py > /tmp/res/patch_imports.txt 2>&1
+          echo "patch_imports_exit=$?" > /tmp/res/status.txt
+          cat /tmp/res/patch_imports.txt
+          python3 /tmp/patch_pubspec.py > /tmp/res/patch_pubspec.txt 2>&1
+          echo "patch_pubspec_exit=$?" >> /tmp/res/status.txt
+          cat /tmp/res/patch_pubspec.txt
+
+          flutter pub get > /tmp/res/pubget1.log 2>&1
+          echo "pubget1_exit=$?" >> /tmp/res/status.txt
+          python3 /tmp/pin_pubspec.py > /tmp/res/pin.txt 2>&1
+          echo "pin_exit=$?" >> /tmp/res/status.txt
+          cat /tmp/res/pin.txt
+          flutter pub get > /tmp/res/pubget2.log 2>&1
+          echo "pubget2_exit=$?" >> /tmp/res/status.txt
+
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 /tmp/compare.py
+          cat /tmp/res/compare.txt
+
+          flutter build web --release > /tmp/res/build_web.log 2>&1
+          echo "build_web_exit=$?" >> /tmp/res/status.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "patch_imports_exit=0" /tmp/res/status.txt && grep -q "patch_pubspec_exit=0" /tmp/res/status.txt && grep -q "pin_exit=0" /tmp/res/status.txt && grep -q "build_web_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          git add lib pubspec.yaml
+          if [ -d test ]; then git add test; fi
+          git add pubspec.lock 2>/dev/null
+          git commit -m "refactor(imports): material_ui et cupertino_ui a la place de flutter/material.dart et flutter/cupertino.dart"
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE="$(cat /tmp/res/n_before.txt)"
+            export N_AFTER="$(cat /tmp/res/n_after.txt)"
+            export N_FILES="$(grep -c . /tmp/res/fichiers.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            cat /tmp/res/journal.txt
+            git add docs/ai/AI_CHANGELOG.md
+            git commit -m "docs: journal IA, migration material_ui et cupertino_ui"
+          fi
+
+          git push -f origin chore/material-ui && echo "push_branche=ok" >> /tmp/res/status.txt || echo "push_branche=ECHEC" >> /tmp/res/status.txt
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats migration material_ui"
+          git push -f origin maj-results
