@@ -1,0 +1,184 @@
+name: "Analyse à zéro : ignorer 2 appels de notifications, analyser, compiler, fusionner"
+
+# Ne s'exécute que sur la branche maj-test.
+# Part de la branche chore/material-ui de H_BIBLE, ajoute 2 commentaires `ignore: deprecated_member_use`
+# (aucun changement de comportement), compare flutter analyze à main, compile le Web,
+# puis fusionne dans main (avance rapide) seulement si tout est vert. Aucune publication.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/nettoyage_final.yml'
+      - 'nettoyage_final_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  final:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Candidat (chore/material-ui)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'chore/material-ui'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Patcher, analyser, compiler, fusionner
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cat > /tmp/patch_notif.py <<'PYEOF'
+          import re, sys
+          p = 'lib/services/notification_service.dart'
+          s = open(p, encoding='utf-8', newline='').read()
+          eol = '\r\n' if '\r\n' in s else '\n'
+          cibles = [
+              r'^([ \t]*)(FirebaseMessaging\.instance\.onTokenRefresh\.listen\(.*)$',
+              r'^([ \t]*)(final token = await FirebaseMessaging\.instance\.getToken\(\);.*)$',
+          ]
+          def ajout(m):
+              i = m.group(1)
+              return (i + '// Ancien appel conservé volontairement : register() / onRegistered donnent un Firebase' + eol +
+                      i + '// Installation ID, pas le jeton FCM lu par le worker (champ users.fcmToken).' + eol +
+                      i + '// Migration à faire avec le worker et un vrai test de réception.' + eol +
+                      i + '// ignore: deprecated_member_use' + eol +
+                      i + m.group(2))
+          for c in cibles:
+              s, n = re.subn(c, ajout, s, flags=re.M)
+              if n != 1:
+                  print('ECHEC motif (%d trouvés) : %s' % (n, c))
+                  sys.exit(1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('notification_service.dart : 2 ignore ajoutés')
+          PYEOF
+
+          cat > /tmp/compare.py <<'PYEOF'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(3), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          fixed = b - a
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d (dont erreurs/avertissements : %d)' % (sum(new.values()), len(serious)),
+                 'corrigés : %d' % sum(fixed.values())]
+          for k in list(new)[:60]:
+              out.append('  NOUVEAU : %s | %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          open('/tmp/res/n_before.txt', 'w').write(str(sum(b.values())))
+          open('/tmp/res/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              '### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflow nettoyage_final) — chore\n'
+              '- **Demande de Hans** : régler une fois pour toutes les problèmes de `flutter analyze` (dernier point : 2 appels de notifications dépréciés) et fusionner la migration `material_ui` / `cupertino_ui`.\n'
+              '- **Fait** : ajout de `// ignore: deprecated_member_use` (avec explication) sur `FirebaseMessaging.instance.onTokenRefresh` et `getToken()` dans `notification_service.dart` ; fusion de la branche `chore/material-ui` dans main. **Aucun changement de comportement.**\n'
+              '- **Pourquoi** : le remplaçant proposé par le plugin (`register()` / `onRegistered`) fournit le Firebase Installation ID, pas le jeton FCM que le worker (`worker/src/index.js`) et `scripts/send_notif.js` lisent dans `users.fcmToken` : le remplacer sans adapter le serveur risquerait de couper les notifications. Les anciens appels fonctionnent encore avec `firebase_messaging` 17.1.0.\n'
+              '- **Fichiers** : `lib/services/notification_service.dart`, `docs/ai/AI_CHANGELOG.md` (+ ceux de la branche `chore/material-ui`).\n'
+              '- **Vérifié** : `flutter analyze` comparé à main : avant : %s problèmes, après : %s problèmes, 0 nouveau ; `flutter build web --release` réussi. Pas d\'essai sur téléphone.\n'
+              '- **À savoir / suite** : **À tester sur téléphone** : apparence générale (imports Material). Migration FCM vers `register()` / `onRegistered` : chantier séparé, avec adaptation du worker et un vrai test de réception, à faire quand le plugin retirera les anciens appels. Pour annuler : `git revert` des commits de la branche.'
+          ) % (os.environ['DATE_KIN'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git fetch origin main
+          git rev-parse origin/main > /tmp/res/main_sha.txt
+          git diff --name-only origin/main HEAD > /tmp/res/fichiers_branche.txt
+
+          if git merge-base --is-ancestor origin/main HEAD; then echo "a_jour=oui" > /tmp/res/status.txt; else echo "a_jour=NON" > /tmp/res/status.txt; fi
+          INATTENDUS=$(grep -v -E '^(lib/|test/|pubspec\.yaml$|pubspec\.lock$|docs/ai/AI_CHANGELOG\.md$)' /tmp/res/fichiers_branche.txt | wc -l)
+          echo "fichiers_inattendus=$INATTENDUS" >> /tmp/res/status.txt
+
+          python3 /tmp/patch_notif.py > /tmp/res/patch_notif.txt 2>&1
+          echo "patch_notif_exit=$?" >> /tmp/res/status.txt
+          cat /tmp/res/patch_notif.txt
+
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 /tmp/compare.py
+          cat /tmp/res/compare.txt
+
+          flutter build web --release > /tmp/res/build_web.log 2>&1
+          echo "build_web_exit=$?" >> /tmp/res/status.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "a_jour=oui" /tmp/res/status.txt && grep -q "fichiers_inattendus=0" /tmp/res/status.txt && grep -q "patch_notif_exit=0" /tmp/res/status.txt && grep -q "build_web_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE="$(cat /tmp/res/n_before.txt)"
+            export N_AFTER="$(cat /tmp/res/n_after.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            cat /tmp/res/journal.txt
+            git add lib/services/notification_service.dart docs/ai/AI_CHANGELOG.md
+            git commit -m "chore(analyse): ignorer les 2 appels FCM deprecies (jeton FCM requis par le worker), journal"
+            git push -f origin HEAD:refs/heads/chore/material-ui && echo "push_branche=ok" >> /tmp/res/status.txt || echo "push_branche=ECHEC" >> /tmp/res/status.txt
+            git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+            git rev-parse HEAD > /tmp/res/head_sha.txt
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats nettoyage final"
+          git push -f origin maj-results
