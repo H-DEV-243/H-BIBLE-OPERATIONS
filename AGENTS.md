@@ -12,9 +12,12 @@ Ce dépôt contient exclusivement les workflows et scripts d'opérations ponctue
 4. Vérifier l'état réel des branches et du dépôt cible avant d'agir.
 
 ## Sécurité
-- Le dépôt doit être **privé** avant d'y ajouter des workflows ou scripts opérationnels.
-- Utiliser le secret Actions `GH_PRIVATE_TOKEN` pour accéder aux dépôts privés autorisés. Ne jamais afficher, commiter ou journaliser sa valeur.
+- Ce dépôt est volontairement **public**. Avant d'ajouter un workflow, évaluer les risques de visibilité du code et appliquer les garde-fous ci-dessous.
+- Utiliser le secret Actions `GH_PRIVATE_TOKEN` pour accéder aux dépôts privés autorisés. Ne jamais afficher, commiter ou journaliser sa valeur. Le masquage GitHub ne bloque pas l'exfiltration par du code malveillant.
 - Permissions minimales par workflow/job ; ne pas utiliser `permissions: write-all`.
+- Ne transmettre `GH_PRIVATE_TOKEN` qu'aux étapes qui en ont besoin ; ne pas l'exposer à des actions tierces non vérifiées.
+- Ne pas exécuter de code de PR externe, de fork ou de source non fiable dans un job qui reçoit `GH_PRIVATE_TOKEN`.
+- Épingler les actions tierces à un SHA complet vérifié et examiner les mises à jour.
 - Vérifier les branches cibles et les changements avant tout push.
 - Ne jamais modifier les workflows de build/publication de H-BIBLE-BUILDER depuis ce dépôt.
 - Ne jamais déclencher une publication Play Store en production sans autorisation explicite de Hans.
