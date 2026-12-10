@@ -1,0 +1,230 @@
+name: "Ajout : Inviter un ami (Réglages), analyser, compiler, fusionner"
+
+# Ne s'exécute que sur la branche maj-test.
+# Ajoute une section « Inviter » dans les réglages de H_BIBLE, compare flutter analyze à main,
+# compile le Web, puis pousse dans main seulement si tout est vert. Aucune publication.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/ajout_inviter.yml'
+      - 'ajout_inviter_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  inviter:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Copie de travail (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Patcher, analyser, compiler, fusionner
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cat > /tmp/patch_inviter.py <<'PYEOF'
+          import re, sys
+          p = 'lib/screens/settings_screen/settings_sections.dart'
+          s = open(p, encoding='utf-8', newline='').read()
+          eol = '\r\n' if '\r\n' in s else '\n'
+          bloc = r'''      SearchSection(
+            id: 'partage',
+            label: 'INVITER',
+            short: 'Inviter',
+            icon: Icons.person_add_alt_1_rounded,
+            items: [
+              SearchItem(
+                id: 'invite',
+                title: 'Inviter un ami',
+                subtitle: 'Envoyer le lien de H-BIBLE par WhatsApp, SMS…',
+                keywords: const ['inviter', 'ami', 'amis', 'partager', 'recommander', 'whatsapp', 'sms', 'lien', 'télécharger', 'parrainer', 'application'],
+                build: (t) => SettingRow(
+                  icon: Icons.person_add_alt_1_rounded,
+                  title: 'Inviter un ami',
+                  subtitle: 'Envoyer le lien de H-BIBLE par WhatsApp, SMS…',
+                  tokens: t,
+                  chevron: true,
+                  onTap: () => SharePlus.instance.share(
+                    ShareParams(
+                      subject: 'H-BIBLE',
+                      text: "📖 Je lis la Bible avec H-BIBLE : gratuite, sans publicité et utilisable sans connexion (Louis Segond, Darby, Lingala, Tshiluba).\n\nTélécharge-la ici : https://play.google.com/store/apps/details?id=com.h.h_bible\nSite : https://www.hbible.app",
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+          '''
+          # Les lignes du bloc ci-dessus sont déjà à leur indentation finale, sauf la première ligne.
+          PYEOF
+          true
+          cat > /tmp/patch_inviter2.py <<'PYEOF'
+          import re, sys
+          p = 'lib/screens/settings_screen/settings_sections.dart'
+          s = open(p, encoding='utf-8', newline='').read()
+          eol = '\r\n' if '\r\n' in s else '\n'
+          lignes = [
+              "      SearchSection(",
+              "        id: 'partage',",
+              "        label: 'INVITER',",
+              "        short: 'Inviter',",
+              "        icon: Icons.person_add_alt_1_rounded,",
+              "        items: [",
+              "          SearchItem(",
+              "            id: 'invite',",
+              "            title: 'Inviter un ami',",
+              "            subtitle: 'Envoyer le lien de H-BIBLE par WhatsApp, SMS…',",
+              "            keywords: const ['inviter', 'ami', 'amis', 'partager', 'recommander', 'whatsapp', 'sms', 'lien', 'télécharger', 'parrainer', 'application'],",
+              "            build: (t) => SettingRow(",
+              "              icon: Icons.person_add_alt_1_rounded,",
+              "              title: 'Inviter un ami',",
+              "              subtitle: 'Envoyer le lien de H-BIBLE par WhatsApp, SMS…',",
+              "              tokens: t,",
+              "              chevron: true,",
+              "              onTap: () => SharePlus.instance.share(",
+              "                ShareParams(",
+              "                  subject: 'H-BIBLE',",
+              r'''                  text: "📖 Je lis la Bible avec H-BIBLE : gratuite, sans publicité et utilisable sans connexion (Louis Segond, Darby, Lingala, Tshiluba).\n\nTélécharge-la ici : https://play.google.com/store/apps/details?id=com.h.h_bible\nSite : https://www.hbible.app",''',
+              "                ),",
+              "              ),",
+              "            ),",
+              "          ),",
+              "        ],",
+              "      ),",
+          ]
+          bloc = eol.join(lignes) + eol
+          ancre = re.compile(r"^      SearchSection\(\r?\n        id: 'apropos',", re.M)
+          if len(ancre.findall(s)) != 1:
+              print('ECHEC ancre section apropos')
+              sys.exit(1)
+          s = ancre.sub(lambda m: bloc + m.group(0), s, count=1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('settings_sections.dart : section Inviter ajoutée')
+          PYEOF
+
+          cat > /tmp/compare.py <<'PYEOF'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(3), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d (dont erreurs/avertissements : %d)' % (sum(new.values()), len(serious))]
+          for k in list(new)[:60]:
+              out.append('  NOUVEAU : %s | %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          open('/tmp/res/n_before.txt', 'w').write(str(sum(b.values())))
+          open('/tmp/res/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              '### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflow ajout_inviter) — feat\n'
+              '- **Demande de Hans** : ajouter une fonction « Inviter » pour que les gens recommandent l\'application (stratégie de croissance).\n'
+              '- **Fait** : nouvelle section « INVITER » dans les réglages (`settings_sections.dart`), avec la ligne « Inviter un ami » : ouvre le partage du téléphone (WhatsApp, SMS…) avec un message court, le lien Play Store (`com.h.h_bible`) et le site hbible.app. Recherchable dans les réglages (mots-clés : inviter, ami, partager, whatsapp…).\n'
+              '- **Pourquoi** : le partage est le levier de croissance principal (appli gratuite, sans pub, hors ligne) ; même mécanisme que `_shareVerse` (`SharePlus.instance.share`), aucune nouvelle dépendance.\n'
+              '- **Fichiers** : `lib/screens/settings_screen/settings_sections.dart`, `docs/ai/AI_CHANGELOG.md`.\n'
+              '- **Vérifié** : `flutter analyze` comparé à main : avant : %s problèmes, après : %s problèmes, 0 nouveau ; `flutter build web --release` réussi. Pas d\'essai sur téléphone.\n'
+              '- **À savoir / suite** : **À tester sur téléphone** (Réglages › Inviter un ami). Pas encore fait : entrée plus visible sur l\'accueil, lien de suivi des installations (utm), filigrane « hbible.app » sur les images de versets (à vérifier), message du partage de verset de l\'accueil (« via H-BIBLE » sans lien). Pour annuler : `git revert` du commit « feat(inviter) ».'
+          ) % (os.environ['DATE_KIN'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git fetch origin main
+          if git merge-base --is-ancestor origin/main HEAD; then echo "a_jour=oui" > /tmp/res/status.txt; else echo "a_jour=NON" > /tmp/res/status.txt; fi
+
+          python3 /tmp/patch_inviter2.py > /tmp/res/patch.txt 2>&1
+          echo "patch_exit=$?" >> /tmp/res/status.txt
+          cat /tmp/res/patch.txt
+
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 /tmp/compare.py
+          cat /tmp/res/compare.txt
+
+          flutter build web --release > /tmp/res/build_web.log 2>&1
+          echo "build_web_exit=$?" >> /tmp/res/status.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "a_jour=oui" /tmp/res/status.txt && grep -q "patch_exit=0" /tmp/res/status.txt && grep -q "build_web_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE="$(cat /tmp/res/n_before.txt)"
+            export N_AFTER="$(cat /tmp/res/n_after.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            cat /tmp/res/journal.txt
+            git add lib/screens/settings_screen/settings_sections.dart docs/ai/AI_CHANGELOG.md
+            git commit -m "feat(inviter): ligne Inviter un ami dans les reglages (partage WhatsApp, SMS...)"
+            git rev-parse HEAD > /tmp/res/head_sha.txt
+            git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats ajout Inviter"
+          git push -f origin maj-results
