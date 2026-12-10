@@ -1,0 +1,195 @@
+name: "Analyse : retirer 4 problèmes sans risque, analyser, fusionner"
+
+# Ne s'exécute que sur la branche maj-test (comme notes_actions).
+# Applique les corrections sur une copie de main de H_BIBLE, compare flutter analyze avant/après,
+# et pousse dans main seulement si aucun nouveau problème n'apparaît.
+# Aucune publication Google Play ni Web.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/nettoyage_analyse.yml'
+      - 'nettoyage_analyse_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  nettoyage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Copie de travail (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Appliquer, analyser, fusionner
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cat > /tmp/patch_dart.py <<'PYEOF'
+          import re, sys
+          p = 'lib/data/smart_search_engine.dart'
+          s = open(p, encoding='utf-8', newline='').read()
+          motifs = [
+              r"^import 'dart:typed_data';\r?\n",
+              r"^[ \t]*List<int> _docLen = const \[\];\r?\n",
+              r"^[ \t]*_docLen = data\.docLen;\r?\n",
+          ]
+          for m in motifs:
+              s, n = re.subn(m, '', s, flags=re.M)
+              if n != 1:
+                  print('ECHEC motif (%d trouvés) : %s' % (n, m))
+                  sys.exit(1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('smart_search_engine.dart : 3 lignes retirées')
+          PYEOF
+
+          cat > /tmp/patch_yml.py <<'PYEOF'
+          import re, sys
+          p = '.github/workflows/flutter_analyze.yml'
+          s = open(p, encoding='utf-8', newline='').read()
+          anchor = re.compile(r"(        working-directory: candidate\r?\n        run: flutter pub get\r?\n)")
+          add = ("\n      - name: Générer les bases binaires (référence)\n"
+                 "        working-directory: baseline\n"
+                 "        run: python3 scripts/compress_to_bin.py\n"
+                 "\n      - name: Générer les bases binaires (candidate)\n"
+                 "        working-directory: candidate\n"
+                 "        run: python3 scripts/compress_to_bin.py\n")
+          s, n = anchor.subn(lambda m: m.group(1) + add, s)
+          if n != 1:
+              print('ECHEC ancre yml (%d trouvées)' % n)
+              sys.exit(1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('flutter_analyze.yml : 2 étapes ajoutées')
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              '### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflow nettoyage_analyse) — chore\n'
+              '- **Demande de Hans** : comprendre les 42 problèmes de `flutter analyze` et les régler une fois pour toutes (étape 1 : les 4 sans risque).\n'
+              '- **Fait** : retrait de l\'import inutile `dart:typed_data` et du champ inutilisé `_docLen` dans `smart_search_engine.dart` ; `flutter_analyze.yml` génère maintenant les `.bin` (`scripts/compress_to_bin.py`) avant l\'analyse, ce qui supprime les 2 faux avertissements `asset_does_not_exist` (les `.bin` sont créés au build, pas versionnés).\n'
+              '- **Pourquoi** : les 42 problèmes étaient : 36 imports `material.dart` / `cupertino.dart` dépréciés (Flutter 3.50 demande `material_ui` / `cupertino_ui`), 2 API de notifications dépréciées (`onTokenRefresh`, `getToken`), 1 import inutile, 1 champ inutilisé, 2 faux avertissements d\'assets.\n'
+              '- **Fichiers** : `lib/data/smart_search_engine.dart`, `.github/workflows/flutter_analyze.yml`, `docs/ai/AI_CHANGELOG.md`.\n'
+              '- **Vérifié** : `flutter analyze` comparé à main : avant : %s problèmes, après : %s problèmes, 0 nouveau. Pas de test sur appareil.\n'
+              '- **À savoir / suite** : restent 36 imports à migrer vers `material_ui` / `cupertino_ui` (sur une branche, avec CI et compilation) et 2 appels de notifications à tester sur téléphone (`notification_service.dart`). Pour annuler : `git revert` des commits « chore(analyse) ».'
+          ) % (os.environ['DATE_KIN'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          cat > /tmp/compare.py <<'PYEOF'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(3), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          fixed = b - a
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d (dont erreurs/avertissements : %d)' % (sum(new.values()), len(serious)),
+                 'corrigés : %d' % sum(fixed.values())]
+          for k in list(new)[:40]:
+              out.append('  NOUVEAU : %s | %s | %s | %s' % k)
+          for k in list(fixed)[:40]:
+              out.append('  CORRIGÉ : %s | %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          open('/tmp/res/n_before.txt', 'w').write(str(sum(b.values())))
+          open('/tmp/res/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git checkout -B nettoyage-analyse
+
+          python3 /tmp/patch_dart.py > /tmp/res/patch_dart.txt 2>&1
+          echo "patch_dart_exit=$?" > /tmp/res/status.txt
+          cat /tmp/res/patch_dart.txt
+          python3 /tmp/patch_yml.py > /tmp/res/patch_yml.txt 2>&1
+          echo "patch_yml_exit=$?" >> /tmp/res/status.txt
+          cat /tmp/res/patch_yml.txt
+
+          # Analyse après correction, avec les .bin générés (comme le fera la CI)
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          echo "compress_exit=$?" >> /tmp/res/status.txt
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 /tmp/compare.py
+          cat /tmp/res/compare.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "patch_dart_exit=0" /tmp/res/status.txt && grep -q "patch_yml_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE="$(cat /tmp/res/n_before.txt)"
+            export N_AFTER="$(cat /tmp/res/n_after.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            cat /tmp/res/journal.txt
+            git add lib/data/smart_search_engine.dart docs/ai/AI_CHANGELOG.md
+            git commit -m "chore(analyse): retirer l'import et le champ inutiles de smart_search_engine"
+            A_SHA=$(git rev-parse HEAD)
+            git add .github/workflows/flutter_analyze.yml
+            git commit -m "chore(analyse): générer les .bin avant flutter analyze (fin des faux avertissements d'assets)"
+            git push origin "$A_SHA:refs/heads/main" && echo "push_main_code=ok" >> /tmp/res/status.txt || echo "push_main_code=ECHEC" >> /tmp/res/status.txt
+            git push origin HEAD:main && echo "push_main_yml=ok" >> /tmp/res/status.txt || echo "push_main_yml=ECHEC (scope workflow du jeton ?)" >> /tmp/res/status.txt
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats nettoyage de l'analyse"
+          git push -f origin maj-results
