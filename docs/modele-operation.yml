@@ -1,0 +1,177 @@
+name: "MODÈLE — opération sur H_BIBLE (à copier dans .github/workflows/, ne pas exécuter tel quel)"
+
+# MODÈLE DURCI pour H-BIBLE-OPERATIONS (dépôt PUBLIC : les logs sont lisibles par tout le monde).
+#
+# Mode d'emploi
+#   1. Copier ce fichier en .github/workflows/<nom>.yml et remplacer <nom> ci-dessous.
+#   2. Remplir /tmp patch.py (modifications par motifs à occurrence UNIQUE) et l'entrée de journal.
+#   3. Déclencher : pousser le workflow + un fichier <nom>_trigger.txt sur la branche maj-test de CE dépôt.
+#
+# Garde-fous (voir AGENTS.md)
+#   - permissions minimales ; actions tierces ÉPINGLÉES à un SHA complet (tag résolu, code non relu) ;
+#   - checkout avec persist-credentials: false : aucun jeton ne reste dans .git pour les étapes suivantes ;
+#   - le jeton GH_PRIVATE_TOKEN n'est donné qu'à l'étape de checkout et à l'étape finale de push ;
+#     l'analyse, la compilation et les scripts du patch tournent SANS jeton ;
+#   - logs publics : n'afficher que des statuts et des compteurs, jamais de code ni de noms de fichiers privés ;
+#     le détail est écrit dans la branche privée maj-results de H_BIBLE ;
+#   - aucune compilation d'APK/AAB et aucune publication : cela reste dans H-BIBLE-BUILDER.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/<nom>.yml'
+      - '<nom>_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  operation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Référence (main) du dépôt cible
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+          persist-credentials: false
+
+      - name: Copie de travail
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Installer Flutter 3.50.1
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      # Aucun jeton dans cette étape : patch, analyse, compilation Web, commit local.
+      - name: Appliquer, analyser, compiler (sans jeton)
+        run: |
+          set +e
+          R="$RUNNER_TEMP/res"
+          mkdir -p "$R"
+          W="$GITHUB_WORKSPACE"
+
+          cat > "$RUNNER_TEMP/patch.py" <<'PYEOF'
+          # >>> À REMPLACER : modifications par motifs à occurrence unique (sinon échec).
+          import sys
+          print('ECHEC : modèle non rempli')
+          sys.exit(1)
+          PYEOF
+
+          cat > "$RUNNER_TEMP/compare.py" <<'PYEOF'
+          import re, collections, sys
+          R = sys.argv[1]
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(3), m.group(4))] += 1
+              return c
+          b = load(R + '/before.log')
+          a = load(R + '/after.log')
+          new = a - b
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          # Fichier détaillé : réservé à la branche privée maj-results (jamais affiché dans les logs publics).
+          detail = ['NOUVEAU : %s | %s | %s | %s' % k for k in list(new)[:60]]
+          open(R + '/compare_detail.txt', 'w', encoding='utf-8').write('\n'.join(detail) + '\n')
+          open(R + '/compare.txt', 'w', encoding='utf-8').write(
+              'avant : %d problèmes, après : %d problèmes\nnouveaux : %d (dont erreurs/avertissements : %d)\n'
+              % (sum(b.values()), sum(a.values()), sum(new.values()), len(serious)))
+          open(R + '/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          open(R + '/n_before.txt', 'w').write(str(sum(b.values())))
+          open(R + '/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > "$RUNNER_TEMP/journal.py" <<'PYEOF'
+          import sys
+          # Insère R/entry.md sous le marqueur de docs/ai/AI_CHANGELOG.md de H_BIBLE.
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = open(sys.argv[1], encoding='utf-8').read().strip('\n')
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          PYEOF
+
+          cd "$W/main"
+          flutter pub get > "$R/pubget_main.log" 2>&1
+          python3 scripts/compress_to_bin.py > "$R/compress_main.log" 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > "$R/before.log" 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          python3 "$RUNNER_TEMP/patch.py" > "$R/patch.txt" 2>&1
+          echo "patch_exit=$?" > "$R/status.txt"
+
+          flutter pub get > "$R/pubget.log" 2>&1
+          python3 scripts/compress_to_bin.py > "$R/compress.log" 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > "$R/after.log" 2>&1
+          grep -c " error • " "$R/after.log" > "$R/after_errors.txt"
+          python3 "$RUNNER_TEMP/compare.py" "$R"
+          head -n 2 "$R/compare.txt"
+
+          flutter build web --release > "$R/build_web.log" 2>&1
+          echo "build_web_exit=$?" >> "$R/status.txt"
+
+          GOOD=0
+          if [ "$(cat "$R/analyze_ok.txt")" = "OK" ] && [ "$(cat "$R/after_errors.txt")" = "0" ] && grep -q "patch_exit=0" "$R/status.txt" && grep -q "build_web_exit=0" "$R/status.txt"; then GOOD=1; fi
+          echo "bon=$GOOD" >> "$R/status.txt"
+
+          if [ "$GOOD" = "1" ]; then
+            # >>> À REMPLIR : écrire $R/entry.md (entrée de journal H_BIBLE, heure réelle : TZ=Africa/Kinshasa date), puis :
+            # python3 "$RUNNER_TEMP/journal.py" "$R/entry.md"
+            # git add <fichiers prévus uniquement> docs/ai/AI_CHANGELOG.md
+            # git commit -m "<type>(<portée>): <résumé>"
+            echo "commit_local=a_remplir" >> "$R/status.txt"
+          fi
+          cat "$R/status.txt"
+
+      # Le jeton n'est donné qu'à cette étape : vérification que main n'a pas bougé, puis push.
+      - name: Pousser si tout est vert (jeton limité à cette étape)
+        env:
+          GH_PRIVATE_TOKEN: ${{ secrets.GH_PRIVATE_TOKEN }}
+        run: |
+          set +e
+          R="$RUNNER_TEMP/res"
+          URL="https://x-access-token:${GH_PRIVATE_TOKEN}@github.com/H-DEV-243/H_BIBLE.git"
+          cd "$GITHUB_WORKSPACE/repo"
+          if grep -q "bon=1" "$R/status.txt" && grep -q "commit_local=ok" "$R/status.txt"; then
+            git fetch -q "$URL" main > /dev/null 2>&1
+            if git merge-base --is-ancestor FETCH_HEAD HEAD; then
+              git push -q "$URL" HEAD:main > /dev/null 2>&1 && echo "push_main=ok" >> "$R/status.txt" || echo "push_main=ECHEC" >> "$R/status.txt"
+            else
+              echo "push_main=NON (main a bouge pendant l'operation)" >> "$R/status.txt"
+            fi
+          else
+            echo "push_main=NON (verification non passee ou rien a pousser)" >> "$R/status.txt"
+          fi
+          cat "$R/status.txt"
+
+          # Résultats détaillés : branche PRIVÉE maj-results de H_BIBLE (jamais dans les logs publics)
+          mkdir -p "$RUNNER_TEMP/out"
+          for f in "$R"/*.log; do tail -n 60 "$f" > "$RUNNER_TEMP/out/$(basename "$f")"; done
+          cp "$R"/*.txt "$RUNNER_TEMP/out/" 2>/dev/null
+          git checkout -q -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp "$RUNNER_TEMP"/out/* ci-results/
+          git add -f ci-results
+          git commit -q -m "ci: résultats de l'opération"
+          git push -f -q "$URL" maj-results > /dev/null 2>&1 && echo "resultats=ok" || echo "resultats=ECHEC"
