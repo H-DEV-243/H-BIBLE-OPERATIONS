@@ -75,8 +75,8 @@ jobs:
                   sys.exit(1)
               return s2
 
-          def regex_n(s, motif, remplaçant, nom, attendu, flags=0):
-              s2, n = re.subn(motif, remplaçant, s, flags=flags)
+          def regex_fn(s, motif, fn, nom, attendu, flags=0):
+              s2, n = re.subn(motif, fn, s, flags=flags)
               if n != attendu:
                   print('ECHEC %s : %d correspondance(s), %d attendue(s)' % (nom, n, attendu))
                   sys.exit(1)
@@ -106,30 +106,14 @@ jobs:
             return l[0].toUpperCase() + l.substring(1);
           }
           '''
-          CONSTANTES = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in CONSTANTES.split('\n'))
           s = exact(s, 'const Color defiGood = Color(0xFF4ADE80);\nconst Color defiBad = Color(0xFFF87171);\n', CONSTANTES, 'constantes')
 
-          ANCIEN_TITRE = r'''                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: fg,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 1.2,
-                      ),'''
-          ANCIEN_TITRE = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in ANCIEN_TITRE.split('\n'))
-          NOUVEAU_TITRE = r'''                      _phrase(title),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: GoogleFonts.outfit(
-                        color: fg,
-                        fontSize: 24,
-                        fontWeight: FontWeight.w900,
-                        letterSpacing: -0.5,
-                      ),'''
-          NOUVEAU_TITRE = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in NOUVEAU_TITRE.split('\n'))
-          s = exact(s, ANCIEN_TITRE, NOUVEAU_TITRE, 'titre DefiPage')
+          # Titre des pages : Outfit 24, graisse 900, espacement -0,5 (comme Paramètres), casse de phrase
+          s = regex_fn(
+              s,
+              r"(Text\(\s*)title,(\s*maxLines: 1,\s*overflow: TextOverflow\.ellipsis,\s*style: )TextStyle\((\s*color: fg,\s*)fontSize: 18,(\s*)fontWeight: FontWeight\.w700,(\s*)letterSpacing: 1\.2,",
+              lambda m: m.group(1) + '_phrase(title),' + m.group(2) + 'GoogleFonts.outfit(' + m.group(3) + 'fontSize: 24,' + m.group(4) + 'fontWeight: FontWeight.w900,' + m.group(5) + 'letterSpacing: -0.5,',
+              'titre DefiPage', 1)
 
           FRAME = r'''class _ShareFrame extends StatelessWidget {
             final Widget child;
@@ -186,15 +170,14 @@ jobs:
               );
             }
           }'''
-          FRAME = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in FRAME.split('\n'))
           s = regex_texte(s, r'class _ShareFrame extends StatelessWidget \{.*?\n\}(?=\n\nclass _Brand)', FRAME, 'ShareFrame', flags=re.S)
 
           # Cartes : fond et assombrissement facultatifs
-          s = regex_n(s, r'(  final String link;\n)(\n  const ChallengeShareCard\(\{)', lambda m: m.group(1) + '  final ImageProvider? background;\n  final double overlay;\n' + m.group(2), 'champs ChallengeShareCard', 1)
-          s = regex_n(s, r'(    required this\.link,\n)(  \}\);)', lambda m: m.group(1) + '    this.background,\n    this.overlay = 0.45,\n' + m.group(2), 'constructeur ChallengeShareCard', 1)
-          s = regex_n(s, r'(  final List<AnsweredRecord> recent;\n)(\n  const StatsShareCard\(\{)', lambda m: m.group(1) + '  final ImageProvider? background;\n  final double overlay;\n' + m.group(2), 'champs StatsShareCard', 1)
-          s = regex_n(s, r'(    required this\.recent,\n)(  \}\);)', lambda m: m.group(1) + '    this.background,\n    this.overlay = 0.45,\n' + m.group(2), 'constructeur StatsShareCard', 1)
-          s = regex_n(s, r'return _ShareFrame\(\n      child: Column\(', lambda m: 'return _ShareFrame(\n      background: background,\n      overlay: overlay,\n      child: Column(', 'appels ShareFrame', 2)
+          s = regex_fn(s, r'(  final String link;\n)(\n  const ChallengeShareCard\(\{)', lambda m: m.group(1) + '  final ImageProvider? background;\n  final double overlay;\n' + m.group(2), 'champs ChallengeShareCard', 1)
+          s = regex_fn(s, r'(    required this\.link,\n)(  \}\);)', lambda m: m.group(1) + '    this.background,\n    this.overlay = 0.45,\n' + m.group(2), 'constructeur ChallengeShareCard', 1)
+          s = regex_fn(s, r'(  final List<AnsweredRecord> recent;\n)(\n  const StatsShareCard\(\{)', lambda m: m.group(1) + '  final ImageProvider? background;\n  final double overlay;\n' + m.group(2), 'champs StatsShareCard', 1)
+          s = regex_fn(s, r'(    required this\.recent,\n)(  \}\);)', lambda m: m.group(1) + '    this.background,\n    this.overlay = 0.45,\n' + m.group(2), 'constructeur StatsShareCard', 1)
+          s = regex_fn(s, r'return _ShareFrame\(\n      child: Column\(', lambda m: 'return _ShareFrame(\n      background: background,\n      overlay: overlay,\n      child: Column(', 'appels ShareFrame', 2)
           ecrire(p, s)
           print('ok : defi_widgets.dart')
 
@@ -263,7 +246,6 @@ jobs:
               );
             }
           }'''
-          CLASSE = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in CLASSE.split('\n'))
           s = regex_texte(s, r'class _ShareChallengeScreenState extends State<ShareChallengeScreen> \{.*?\n\}(?=\n\n// ═)', CLASSE, 'ShareChallengeScreenState', flags=re.S)
           ecrire(p, s)
           print('ok : defi_share.dart')
@@ -272,26 +254,7 @@ jobs:
           p = 'lib/defi/defi_screens/defi_result.dart'
           s = lire(p)
           s = exact(s, '  final ScreenshotController _shot = ScreenshotController();\n', '', 'champ _shot')
-          ANCIEN_BILAN = r'''            Screenshot(
-                        controller: _shot,
-                        child: StatsShareCard(
-                          answered: _answered,
-                          received: _received,
-                          correct: _correct,
-                          recent: _recent,
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      DefiButton(
-                        label: 'Partager mon bilan',
-                        icon: Icons.share_rounded,
-                        onPressed: () => DefiShare.captureAndShare(
-                          _shot,
-                          _shareText,
-                          fileName: 'h_bible_bilan.png',
-                        ),
-                      ),'''
-          NOUVEAU_BILAN = r'''            DefiShareStudio(
+          BILAN = r'''DefiShareStudio(
                         cardBuilder: (background, overlay) => StatsShareCard(
                           answered: _answered,
                           received: _received,
@@ -304,18 +267,22 @@ jobs:
                         fileName: 'h_bible_bilan.png',
                         shareLabel: 'Partager mon bilan',
                       ),'''
-          ANCIEN_BILAN = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in ANCIEN_BILAN.split('\n'))
-          NOUVEAU_BILAN = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in NOUVEAU_BILAN.split('\n'))
-          s = exact(s, ANCIEN_BILAN, NOUVEAU_BILAN, 'bloc bilan')
+          s = regex_texte(
+              s,
+              r"Screenshot\(\s*controller: _shot,\s*child: StatsShareCard\(\s*answered: _answered,\s*received: _received,\s*correct: _correct,\s*recent: _recent,\s*\),\s*\),\s*const SizedBox\(height: 14\),\s*DefiButton\(\s*label: 'Partager mon bilan',\s*icon: Icons\.share_rounded,\s*onPressed: \(\) => DefiShare\.captureAndShare\(\s*_shot,\s*_shareText,\s*fileName: 'h_bible_bilan\.png',\s*\),\s*\),",
+              BILAN, 'bloc bilan')
           ecrire(p, s)
           print('ok : defi_result.dart')
 
           # ---------- couleurs : defiGood -> defiGoodOf(context) ----------
-          for p, attendu in (('lib/defi/defi_screens/defi_result.dart', 4), ('lib/defi/defi_screens/defi_answers.dart', 1), ('lib/defi/defi_screens/defi_create.dart', 2)):
+          for p in ('lib/defi/defi_screens/defi_result.dart', 'lib/defi/defi_screens/defi_answers.dart', 'lib/defi/defi_screens/defi_create.dart'):
               s = lire(p)
-              s = regex_n(s, r'\bdefiGood\b', 'defiGoodOf(context)', 'defiGood dans ' + p, attendu)
+              s, n = re.subn(r'\bdefiGood\b', 'defiGoodOf(context)', s)
+              if n < 1:
+                  print('ECHEC defiGood absent de ' + p)
+                  sys.exit(1)
               ecrire(p, s)
-              print('ok : ' + p)
+              print('ok : couleurs (%d) dans %s' % (n, p))
           PYEOF
 
           cat > "$RUNNER_TEMP/studio.dart" <<'DARTEOF'
