@@ -1,0 +1,719 @@
+name: "Défis : image de partage dans le thème, fond personnalisable, couleurs et titres de l'app"
+
+# Opération sur H_BIBLE, écrite dans H-BIBLE-OPERATIONS (modèle durci : docs/modele-operation.yml).
+# Dépôt public : les logs n'affichent que des statuts et des compteurs.
+# Aucune compilation d'APK/AAB, aucune publication.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/defis_partage_theme.yml'
+      - 'defis_partage_theme_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  operation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Référence (main) du dépôt cible
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+          persist-credentials: false
+
+      - name: Copie de travail
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Installer Flutter 3.50.1
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      # Aucun jeton dans cette étape : patch, analyse, compilation Web, commit local.
+      - name: Appliquer, analyser, compiler (sans jeton)
+        run: |
+          set +e
+          R="$RUNNER_TEMP/res"
+          mkdir -p "$R"
+          W="$GITHUB_WORKSPACE"
+
+          cat > "$RUNNER_TEMP/patch.py" <<'PYEOF'
+          import re, sys
+
+          def lire(p):
+              return open(p, encoding='utf-8', newline='').read()
+
+          def ecrire(p, s):
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+
+          def exact(s, ancien, nouveau, nom):
+              n = s.count(ancien)
+              if n != 1:
+                  print('ECHEC %s : %d occurrence(s)' % (nom, n))
+                  sys.exit(1)
+              return s.replace(ancien, nouveau, 1)
+
+          def regex_texte(s, motif, texte, nom, flags=0):
+              s2, n = re.subn(motif, lambda m: texte, s, flags=flags)
+              if n != 1:
+                  print('ECHEC %s : %d correspondance(s)' % (nom, n))
+                  sys.exit(1)
+              return s2
+
+          def regex_n(s, motif, remplaçant, nom, attendu, flags=0):
+              s2, n = re.subn(motif, remplaçant, s, flags=flags)
+              if n != attendu:
+                  print('ECHEC %s : %d correspondance(s), %d attendue(s)' % (nom, n, attendu))
+                  sys.exit(1)
+              return s2
+
+          # ---------- defi_widgets.dart ----------
+          p = 'lib/defi/defi_widgets.dart'
+          s = lire(p)
+          if '\r' in s:
+              print('ECHEC : fins de ligne CRLF inattendues')
+              sys.exit(1)
+
+          # Carte bilan (toujours sur fond sombre) : réussite en blanc
+          s = exact(s, 'color: r.correct ? defiGood : defiBad,', 'color: r.correct ? Colors.white : defiBad,', 'bilan couleur')
+
+          s = exact(s, "import 'package:flutter_svg/flutter_svg.dart';\n", "import 'package:flutter_svg/flutter_svg.dart';\nimport 'package:google_fonts/google_fonts.dart';\n", 'import google_fonts')
+
+          CONSTANTES = r'''/// Réussite : encre du thème (blanc en sombre, noir en clair). Erreur : rouge d'erreur de l'application
+          /// (le même que GlassSnackBar). Aucune couleur étrangère au thème.
+          Color defiGoodOf(BuildContext c) => defiFg(c);
+          const Color defiBad = Colors.redAccent;
+
+          /// Titre en casse de phrase (« DÉFI CRÉÉ » devient « Défi créé »), comme les autres pages de l'application.
+          String _phrase(String t) {
+            if (t.isEmpty || t != t.toUpperCase()) return t;
+            final l = t.toLowerCase();
+            return l[0].toUpperCase() + l.substring(1);
+          }
+          '''
+          CONSTANTES = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in CONSTANTES.split('\n'))
+          s = exact(s, 'const Color defiGood = Color(0xFF4ADE80);\nconst Color defiBad = Color(0xFFF87171);\n', CONSTANTES, 'constantes')
+
+          ANCIEN_TITRE = r'''                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 18,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 1.2,
+                      ),'''
+          ANCIEN_TITRE = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in ANCIEN_TITRE.split('\n'))
+          NOUVEAU_TITRE = r'''                      _phrase(title),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: GoogleFonts.outfit(
+                        color: fg,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w900,
+                        letterSpacing: -0.5,
+                      ),'''
+          NOUVEAU_TITRE = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in NOUVEAU_TITRE.split('\n'))
+          s = exact(s, ANCIEN_TITRE, NOUVEAU_TITRE, 'titre DefiPage')
+
+          FRAME = r'''class _ShareFrame extends StatelessWidget {
+            final Widget child;
+            final ImageProvider? background;
+            final double overlay;
+            const _ShareFrame({required this.child, this.background, this.overlay = 0.45});
+
+            @override
+            Widget build(BuildContext context) {
+              final content = Padding(
+                padding: const EdgeInsets.all(24),
+                child: DefaultTextStyle(
+                  style: const TextStyle(
+                    color: AppTheme.darkPrimary,
+                    fontFamily: 'Outfit',
+                    decoration: TextDecoration.none,
+                  ),
+                  child: child,
+                ),
+              );
+              final bg = background;
+              if (bg == null) {
+                return Container(
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    gradient: AppTheme.darkGradient,
+                    border: Border.all(color: AppTheme.darkDialogBorder),
+                  ),
+                  child: content,
+                );
+              }
+              return Container(
+                width: double.infinity,
+                clipBehavior: Clip.hardEdge,
+                decoration: BoxDecoration(
+                  color: Colors.black,
+                  border: Border.all(color: AppTheme.darkDialogBorder),
+                ),
+                child: Stack(
+                  children: [
+                    Positioned.fill(
+                      child: Image(
+                        image: bg,
+                        fit: BoxFit.cover,
+                        errorBuilder: (c, e, st) => const ColoredBox(color: Colors.black),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: ColoredBox(color: Colors.black.withValues(alpha: overlay)),
+                    ),
+                    content,
+                  ],
+                ),
+              );
+            }
+          }'''
+          FRAME = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in FRAME.split('\n'))
+          s = regex_texte(s, r'class _ShareFrame extends StatelessWidget \{.*?\n\}(?=\n\nclass _Brand)', FRAME, 'ShareFrame', flags=re.S)
+
+          # Cartes : fond et assombrissement facultatifs
+          s = regex_n(s, r'(  final String link;\n)(\n  const ChallengeShareCard\(\{)', lambda m: m.group(1) + '  final ImageProvider? background;\n  final double overlay;\n' + m.group(2), 'champs ChallengeShareCard', 1)
+          s = regex_n(s, r'(    required this\.link,\n)(  \}\);)', lambda m: m.group(1) + '    this.background,\n    this.overlay = 0.45,\n' + m.group(2), 'constructeur ChallengeShareCard', 1)
+          s = regex_n(s, r'(  final List<AnsweredRecord> recent;\n)(\n  const StatsShareCard\(\{)', lambda m: m.group(1) + '  final ImageProvider? background;\n  final double overlay;\n' + m.group(2), 'champs StatsShareCard', 1)
+          s = regex_n(s, r'(    required this\.recent,\n)(  \}\);)', lambda m: m.group(1) + '    this.background,\n    this.overlay = 0.45,\n' + m.group(2), 'constructeur StatsShareCard', 1)
+          s = regex_n(s, r'return _ShareFrame\(\n      child: Column\(', lambda m: 'return _ShareFrame(\n      background: background,\n      overlay: overlay,\n      child: Column(', 'appels ShareFrame', 2)
+          ecrire(p, s)
+          print('ok : defi_widgets.dart')
+
+          # ---------- defi_screens.dart (bibliothèque) ----------
+          p = 'lib/defi/defi_screens.dart'
+          s = lire(p)
+          s = exact(s, "import 'package:screenshot/screenshot.dart';\n", '', 'import screenshot')
+          s = exact(s, "import 'defi_widgets.dart';\n", "import 'defi_share_studio.dart';\nimport 'defi_widgets.dart';\n", 'import studio')
+          ecrire(p, s)
+          print('ok : defi_screens.dart')
+
+          # ---------- defi_share.dart : écran « Défi créé » ----------
+          p = 'lib/defi/defi_screens/defi_share.dart'
+          s = lire(p)
+          CLASSE = r'''class _ShareChallengeScreenState extends State<ShareChallengeScreen> {
+            String get _link => DefiConfig.link(widget.id);
+
+            String get _text =>
+                '🎯 ${widget.creator} te pose une question biblique !\nRéponds ici : $_link\n(code : ${widget.id})';
+
+            @override
+            Widget build(BuildContext context) {
+              return DefiPage(
+                title: 'DÉFI CRÉÉ',
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 30),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      DefiShareStudio(
+                        cardBuilder: (background, overlay) => ChallengeShareCard(
+                          creator: widget.creator,
+                          question: widget.question,
+                          assertions: widget.assertions,
+                          link: _link,
+                          background: background,
+                          overlay: overlay,
+                        ),
+                        shareText: _text,
+                        fileName: 'defi_${widget.id}.png',
+                        shareLabel: "Partager l'image et le lien",
+                      ),
+                      const SizedBox(height: 10),
+                      DefiButton(
+                        label: 'Copier le lien',
+                        icon: Icons.copy_rounded,
+                        primary: false,
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: _link));
+                          if (context.mounted) {
+                            GlassSnackBar.show(context, 'Lien copié.');
+                          }
+                        },
+                      ),
+                      const SizedBox(height: 10),
+                      DefiButton(
+                        label: 'Terminer',
+                        icon: Icons.home_rounded,
+                        primary: false,
+                        onPressed: () =>
+                            Navigator.of(context).popUntil((route) => route.isFirst),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+          }'''
+          CLASSE = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in CLASSE.split('\n'))
+          s = regex_texte(s, r'class _ShareChallengeScreenState extends State<ShareChallengeScreen> \{.*?\n\}(?=\n\n// ═)', CLASSE, 'ShareChallengeScreenState', flags=re.S)
+          ecrire(p, s)
+          print('ok : defi_share.dart')
+
+          # ---------- defi_result.dart : bilan ----------
+          p = 'lib/defi/defi_screens/defi_result.dart'
+          s = lire(p)
+          s = exact(s, '  final ScreenshotController _shot = ScreenshotController();\n', '', 'champ _shot')
+          ANCIEN_BILAN = r'''            Screenshot(
+                        controller: _shot,
+                        child: StatsShareCard(
+                          answered: _answered,
+                          received: _received,
+                          correct: _correct,
+                          recent: _recent,
+                        ),
+                      ),
+                      const SizedBox(height: 14),
+                      DefiButton(
+                        label: 'Partager mon bilan',
+                        icon: Icons.share_rounded,
+                        onPressed: () => DefiShare.captureAndShare(
+                          _shot,
+                          _shareText,
+                          fileName: 'h_bible_bilan.png',
+                        ),
+                      ),'''
+          NOUVEAU_BILAN = r'''            DefiShareStudio(
+                        cardBuilder: (background, overlay) => StatsShareCard(
+                          answered: _answered,
+                          received: _received,
+                          correct: _correct,
+                          recent: _recent,
+                          background: background,
+                          overlay: overlay,
+                        ),
+                        shareText: _shareText,
+                        fileName: 'h_bible_bilan.png',
+                        shareLabel: 'Partager mon bilan',
+                      ),'''
+          ANCIEN_BILAN = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in ANCIEN_BILAN.split('\n'))
+          NOUVEAU_BILAN = '\n'.join(l[10:] if l.startswith(' ' * 10) else l for l in NOUVEAU_BILAN.split('\n'))
+          s = exact(s, ANCIEN_BILAN, NOUVEAU_BILAN, 'bloc bilan')
+          ecrire(p, s)
+          print('ok : defi_result.dart')
+
+          # ---------- couleurs : defiGood -> defiGoodOf(context) ----------
+          for p, attendu in (('lib/defi/defi_screens/defi_result.dart', 4), ('lib/defi/defi_screens/defi_answers.dart', 1), ('lib/defi/defi_screens/defi_create.dart', 2)):
+              s = lire(p)
+              s = regex_n(s, r'\bdefiGood\b', 'defiGoodOf(context)', 'defiGood dans ' + p, attendu)
+              ecrire(p, s)
+              print('ok : ' + p)
+          PYEOF
+
+          cat > "$RUNNER_TEMP/studio.dart" <<'DARTEOF'
+          import 'dart:io';
+          import 'dart:typed_data';
+
+          import 'package:cached_network_image/cached_network_image.dart';
+          import 'package:gal/gal.dart';
+          import 'package:image_picker/image_picker.dart';
+          import 'package:material_ui/material_ui.dart' hide Icon;
+          import 'package:path_provider/path_provider.dart';
+          import 'package:permission_handler/permission_handler.dart';
+          import 'package:screenshot/screenshot.dart';
+          import 'package:share_plus/share_plus.dart';
+
+          import '../config/app_theme.dart';
+          import '../utils/image_cache_manager.dart';
+          import 'defi_widgets.dart';
+          import 'package:h_bible/config/h_icons.dart';
+
+          /// Fonds proposés pour l'image de partage : les mêmes que le partage de versets.
+          const List<String> kDefiShareBackgrounds = [
+            'assets/H BIBLE SHARE/H FND 0.jpg',
+            'assets/H BIBLE SHARE/H FND 1.jpg',
+            'assets/H BIBLE SHARE/H FND 2.jpg',
+            'assets/H BIBLE SHARE/H FND 3.jpg',
+            'assets/H BIBLE SHARE/H FND 4.jpg',
+            'https://h-bible.web.app/share_backgrounds/nature_1.jpg',
+            'https://h-bible.web.app/share_backgrounds/nature_2.jpg',
+            'https://h-bible.web.app/share_backgrounds/nature_3.jpg',
+            'https://h-bible.web.app/share_backgrounds/nature_4.jpg',
+            'https://h-bible.web.app/share_backgrounds/nature_5.jpg',
+            'https://h-bible.web.app/share_backgrounds/nature_6.jpg',
+            'https://h-bible.web.app/share_backgrounds/ocean_1.jpg',
+            'https://h-bible.web.app/share_backgrounds/ocean_2.jpg',
+            'https://h-bible.web.app/share_backgrounds/ocean_3.jpg',
+            'https://h-bible.web.app/share_backgrounds/waterfall_1.jpg',
+            'https://h-bible.web.app/share_backgrounds/semence.jpg',
+            'https://h-bible.web.app/share_backgrounds/god.jpg',
+            'https://h-bible.web.app/share_backgrounds/EAGLE.jpg',
+          ];
+
+          /// Aperçu de l'image à partager + choix du fond + partage / enregistrement.
+          /// Fond par défaut : le dégradé de l'application. On peut aussi choisir une image de la galerie
+          /// ou l'un des fonds déjà utilisés pour le partage de versets, et régler l'assombrissement.
+          class DefiShareStudio extends StatefulWidget {
+            final Widget Function(ImageProvider? background, double overlay) cardBuilder;
+            final String shareText;
+            final String fileName;
+            final String shareLabel;
+
+            const DefiShareStudio({
+              super.key,
+              required this.cardBuilder,
+              required this.shareText,
+              required this.fileName,
+              this.shareLabel = "Partager l'image",
+            });
+
+            @override
+            State<DefiShareStudio> createState() => _DefiShareStudioState();
+          }
+
+          class _DefiShareStudioState extends State<DefiShareStudio> {
+            final ScreenshotController _shot = ScreenshotController();
+
+            /// -2 : dégradé de l'app ; -1 : image de la galerie ; 0 et plus : fond de la liste.
+            int _selected = -2;
+            String? _customPath;
+            double _overlay = 0.45;
+            String? _busy; // 'share' ou 'save'
+
+            ImageProvider? get _provider {
+              if (_selected == -1 && _customPath != null) {
+                return FileImage(File(_customPath!));
+              }
+              if (_selected >= 0) return _providerFor(kDefiShareBackgrounds[_selected]);
+              return null;
+            }
+
+            ImageProvider _providerFor(String bg) {
+              if (bg.startsWith('http')) {
+                return CachedNetworkImageProvider(bg, cacheManager: HBibleImageCacheManager());
+              }
+              return AssetImage(bg);
+            }
+
+            Future<void> _pickGallery() async {
+              try {
+                final image = await ImagePicker().pickImage(source: ImageSource.gallery);
+                if (image != null && mounted) {
+                  setState(() {
+                    _customPath = image.path;
+                    _selected = -1;
+                  });
+                }
+              } catch (_) {
+                // sélection annulée ou refusée : on garde le fond actuel
+              }
+            }
+
+            Future<Uint8List?> _capture() async {
+              final p = _provider;
+              if (p != null && mounted) {
+                try {
+                  await precacheImage(p, context);
+                } catch (_) {}
+              }
+              await Future<void>.delayed(const Duration(milliseconds: 200));
+              return _shot.capture(pixelRatio: 3);
+            }
+
+            Future<void> _share() async {
+              if (_busy != null) return;
+              setState(() => _busy = 'share');
+              try {
+                final bytes = await _capture();
+                if (bytes != null) {
+                  final dir = await getTemporaryDirectory();
+                  final file = File('${dir.path}/${widget.fileName}');
+                  await file.writeAsBytes(bytes);
+                  await SharePlus.instance.share(
+                    ShareParams(files: [XFile(file.path)], text: widget.shareText),
+                  );
+                } else {
+                  await SharePlus.instance.share(ShareParams(text: widget.shareText));
+                }
+              } catch (_) {
+                try {
+                  await SharePlus.instance.share(ShareParams(text: widget.shareText));
+                } catch (_) {}
+              } finally {
+                if (mounted) setState(() => _busy = null);
+              }
+            }
+
+            Future<void> _save() async {
+              if (_busy != null) return;
+              setState(() => _busy = 'save');
+              try {
+                final bytes = await _capture();
+                if (bytes == null) throw StateError('capture impossible');
+                try {
+                  await Permission.storage.request();
+                  await Permission.photos.request();
+                } catch (_) {}
+                await Gal.putImageBytes(bytes);
+                if (mounted) {
+                  GlassSnackBar.show(context, 'Image enregistrée dans la galerie');
+                }
+              } catch (_) {
+                if (mounted) {
+                  GlassSnackBar.show(context, "Échec de l'enregistrement dans la galerie", isError: true);
+                }
+              } finally {
+                if (mounted) setState(() => _busy = null);
+              }
+            }
+
+            Widget _tile({required bool selected, required VoidCallback onTap, required Widget child}) {
+              final fg = defiFg(context);
+              return GestureDetector(
+                onTap: onTap,
+                child: Container(
+                  margin: const EdgeInsets.only(right: 10),
+                  width: 60,
+                  height: 60,
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: selected ? fg : fg.withValues(alpha: 0.15),
+                      width: selected ? 3 : 1,
+                    ),
+                  ),
+                  child: child,
+                ),
+              );
+            }
+
+            @override
+            Widget build(BuildContext context) {
+              final fg = defiFg(context);
+              final hasImage = _selected != -2;
+              final busy = _busy != null;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Screenshot(
+                    controller: _shot,
+                    child: widget.cardBuilder(_provider, _overlay),
+                  ),
+                  const SizedBox(height: 16),
+                  Text(
+                    "FOND DE L'IMAGE",
+                    style: TextStyle(
+                      color: defiSub(context),
+                      fontSize: 11,
+                      letterSpacing: 1.6,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  SizedBox(
+                    height: 64,
+                    child: ListView.builder(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: kDefiShareBackgrounds.length + 2,
+                      itemBuilder: (context, index) {
+                        if (index == 0) {
+                          return _tile(
+                            selected: _selected == -2,
+                            onTap: () => setState(() => _selected = -2),
+                            child: const DecoratedBox(
+                              decoration: BoxDecoration(gradient: AppTheme.darkGradient),
+                            ),
+                          );
+                        }
+                        if (index == 1) {
+                          return _tile(
+                            selected: _selected == -1,
+                            onTap: _pickGallery,
+                            child: _customPath != null
+                                ? Image.file(File(_customPath!), fit: BoxFit.cover)
+                                : Center(
+                                    child: Icon(Icons.add_photo_alternate_rounded, color: fg),
+                                  ),
+                          );
+                        }
+                        final bgIndex = index - 2;
+                        return _tile(
+                          selected: _selected == bgIndex,
+                          onTap: () => setState(() => _selected = bgIndex),
+                          child: Image(
+                            image: _providerFor(kDefiShareBackgrounds[bgIndex]),
+                            fit: BoxFit.cover,
+                            errorBuilder: (c, e, st) => const SizedBox.shrink(),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                  if (hasImage) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Icon(Icons.opacity, color: fg.withValues(alpha: 0.7), size: 20),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Slider(
+                            value: _overlay,
+                            min: 0.0,
+                            max: 0.9,
+                            activeColor: fg,
+                            inactiveColor: fg.withValues(alpha: 0.15),
+                            onChanged: (v) => setState(() => _overlay = v),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 44,
+                          child: Text(
+                            '${(_overlay * 100).round()}%',
+                            style: TextStyle(color: fg, fontWeight: FontWeight.w700),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 14),
+                  DefiButton(
+                    label: widget.shareLabel,
+                    icon: Icons.share_rounded,
+                    onPressed: busy ? null : _share,
+                  ),
+                  const SizedBox(height: 10),
+                  DefiButton(
+                    label: 'Enregistrer dans la galerie',
+                    icon: Icons.download_rounded,
+                    primary: false,
+                    onPressed: busy ? null : _save,
+                  ),
+                ],
+              );
+            }
+          }
+          DARTEOF
+
+          cat > "$RUNNER_TEMP/compare.py" <<'PYEOF'
+          import re, collections, sys
+          R = sys.argv[1]
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(3), m.group(4))] += 1
+              return c
+          b = load(R + '/before.log')
+          a = load(R + '/after.log')
+          new = a - b
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          detail = ['NOUVEAU : %s | %s | %s | %s' % k for k in list(new)[:60]]
+          open(R + '/compare_detail.txt', 'w', encoding='utf-8').write('\n'.join(detail) + '\n')
+          open(R + '/compare.txt', 'w', encoding='utf-8').write(
+              'avant : %d problèmes, après : %d problèmes\nnouveaux : %d (dont erreurs/avertissements : %d)\n'
+              % (sum(b.values()), sum(a.values()), sum(new.values()), len(serious)))
+          open(R + '/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          open(R + '/n_before.txt', 'w').write(str(sum(b.values())))
+          open(R + '/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > "$RUNNER_TEMP/journal.py" <<'PYEOF'
+          import sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = open(sys.argv[1], encoding='utf-8').read().strip('\n')
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          PYEOF
+
+          cat > "$RUNNER_TEMP/entry.md" <<'MDEOF'
+          ### @@DATE@@ WAT — Claude (claude.ai · Sonnet 5.5, via H-BIBLE-OPERATIONS/defis_partage_theme) — feat
+          - **Demande de Hans** : rendre les Défis plus attrayants ; image de partage dans le thème de l'application (pas de couleurs étrangères) ; fond personnalisable (image de la galerie ou fonds existants) comme pour le partage de versets.
+          - **Fait** : (1) nouveau `lib/defi/defi_share_studio.dart` : aperçu de l'image, choix du fond (dégradé de l'app par défaut, image de la galerie, ou les 18 fonds du partage de versets), curseur d'assombrissement, boutons Partager et Enregistrer dans la galerie ; utilisé pour l'image du défi (`ShareChallengeScreen`) et celle du bilan (`ResultScreen`). (2) `ChallengeShareCard` et `StatsShareCard` acceptent un fond (`background`, `overlay`). (3) couleurs : le vert `#4ADE80` et le rouge `#F87171` sont retirés : réussite = encre du thème (blanc en sombre, noir en clair ; blanc sur l'image de bilan, toujours sombre), erreur = `Colors.redAccent` (rouge d'erreur de l'app, comme `GlassSnackBar`). (4) titre des pages Défis : Outfit 24, graisse 900, espacement -0,5, casse de phrase, comme Paramètres.
+          - **Pourquoi** : Hans veut une Bible uniforme, des images de partage dans le thème, et pouvoir personnaliser le fond comme pour les versets.
+          - **Fichiers** : `lib/defi/defi_share_studio.dart` (nouveau), `lib/defi/defi_widgets.dart`, `lib/defi/defi_screens.dart`, `lib/defi/defi_screens/defi_share.dart`, `defi_result.dart`, `defi_answers.dart`, `defi_create.dart`, `docs/ai/AI_CHANGELOG.md`.
+          - **Vérifié** : `flutter analyze` comparé à main : avant : @@BEFORE@@ problèmes, après : @@AFTER@@ problèmes, 0 nouveau ; `flutter build web --release` réussi. Pas d'essai sur téléphone.
+          - **À savoir / suite** : **À tester sur téléphone** (créer un défi puis partager : fond, curseur, galerie, enregistrement ; bilan après une réponse). Les 18 fonds sont recopiés de `share_image_selector.dart` (liste à factoriser plus tard). Le partage de versets garde sa bordure de sélection `pinkAccent` (non modifiée). Pas encore fait : mode solo « Défi du jour », séries, badges. Pour annuler : `git revert` du commit « feat(défis) ».
+          MDEOF
+
+          cd "$W/main"
+          flutter pub get > "$R/pubget_main.log" 2>&1
+          python3 scripts/compress_to_bin.py > "$R/compress_main.log" 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > "$R/before.log" 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          python3 "$RUNNER_TEMP/patch.py" > "$R/patch.txt" 2>&1
+          echo "patch_exit=$?" > "$R/status.txt"
+          cp "$RUNNER_TEMP/studio.dart" lib/defi/defi_share_studio.dart
+
+          flutter pub get > "$R/pubget.log" 2>&1
+          python3 scripts/compress_to_bin.py > "$R/compress.log" 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > "$R/after.log" 2>&1
+          grep -c " error • " "$R/after.log" > "$R/after_errors.txt"
+          python3 "$RUNNER_TEMP/compare.py" "$R"
+          head -n 2 "$R/compare.txt"
+
+          flutter build web --release > "$R/build_web.log" 2>&1
+          echo "build_web_exit=$?" >> "$R/status.txt"
+
+          GOOD=0
+          if [ "$(cat "$R/analyze_ok.txt")" = "OK" ] && [ "$(cat "$R/after_errors.txt")" = "0" ] && grep -q "patch_exit=0" "$R/status.txt" && grep -q "build_web_exit=0" "$R/status.txt"; then GOOD=1; fi
+          echo "bon=$GOOD" >> "$R/status.txt"
+
+          if [ "$GOOD" = "1" ]; then
+            DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            NB="$(cat "$R/n_before.txt")"
+            NA="$(cat "$R/n_after.txt")"
+            sed -i "s/@@DATE@@/$DATE_KIN/; s/@@BEFORE@@/$NB/; s/@@AFTER@@/$NA/" "$RUNNER_TEMP/entry.md"
+            python3 "$RUNNER_TEMP/journal.py" "$RUNNER_TEMP/entry.md"
+            git add lib/defi/defi_share_studio.dart lib/defi/defi_widgets.dart lib/defi/defi_screens.dart lib/defi/defi_screens/defi_share.dart lib/defi/defi_screens/defi_result.dart lib/defi/defi_screens/defi_answers.dart lib/defi/defi_screens/defi_create.dart docs/ai/AI_CHANGELOG.md
+            git commit -q -m "feat(defis): image de partage dans le theme, fond personnalisable, couleurs et titres de l'app" && echo "commit_local=ok" >> "$R/status.txt" || echo "commit_local=ECHEC" >> "$R/status.txt"
+          fi
+          cat "$R/status.txt"
+
+      # Le jeton n'est donné qu'à cette étape : vérification que main n'a pas bougé, puis push.
+      - name: Pousser si tout est vert (jeton limité à cette étape)
+        env:
+          GH_PRIVATE_TOKEN: ${{ secrets.GH_PRIVATE_TOKEN }}
+        run: |
+          set +e
+          R="$RUNNER_TEMP/res"
+          URL="https://x-access-token:${GH_PRIVATE_TOKEN}@github.com/H-DEV-243/H_BIBLE.git"
+          cd "$GITHUB_WORKSPACE/repo"
+          if grep -q "bon=1" "$R/status.txt" && grep -q "commit_local=ok" "$R/status.txt"; then
+            git fetch -q "$URL" main > /dev/null 2>&1
+            if git merge-base --is-ancestor FETCH_HEAD HEAD; then
+              git push -q "$URL" HEAD:main > /dev/null 2>&1 && echo "push_main=ok" >> "$R/status.txt" || echo "push_main=ECHEC" >> "$R/status.txt"
+            else
+              echo "push_main=NON (main a bouge pendant l'operation)" >> "$R/status.txt"
+            fi
+          else
+            echo "push_main=NON (verification non passee ou rien a pousser)" >> "$R/status.txt"
+          fi
+          cat "$R/status.txt"
+
+          mkdir -p "$RUNNER_TEMP/out"
+          for f in "$R"/*.log; do tail -n 60 "$f" > "$RUNNER_TEMP/out/$(basename "$f")"; done
+          cp "$R"/*.txt "$RUNNER_TEMP/out/" 2>/dev/null
+          git checkout -q -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp "$RUNNER_TEMP"/out/* ci-results/
+          git add -f ci-results
+          git commit -q -m "ci: résultats de l'opération"
+          git push -f -q "$URL" maj-results > /dev/null 2>&1 && echo "resultats=ok" || echo "resultats=ECHEC"
