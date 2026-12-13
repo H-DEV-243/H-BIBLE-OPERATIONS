@@ -274,6 +274,31 @@ jobs:
           ecrire(p, s)
           print('ok : defi_result.dart')
 
+          # ---------- defi_answers.dart : « Mes réponses » (même bilan partageable) ----------
+          p = 'lib/defi/defi_screens/defi_answers.dart'
+          s = lire(p)
+          s = exact(s, '  final ScreenshotController _shot = ScreenshotController();\n', '', 'champ _shot answers')
+          BILAN2 = r'''DefiShareStudio(
+                    cardBuilder: (background, overlay) => StatsShareCard(
+                      answered: items.length,
+                      received: _received,
+                      correct: correct,
+                      recent: items,
+                      background: background,
+                      overlay: overlay,
+                    ),
+                    shareText:
+                        '📖 J\'ai répondu à ${items.length} défi(s) biblique(s) sur $_received reçu(s) : $correct réussi(s) !\nJoue avec H-BIBLE : ${DefiConfig.storeLink}',
+                    fileName: 'h_bible_bilan.png',
+                    shareLabel: 'Partager mon bilan',
+                  ),'''
+          s = regex_texte(
+              s,
+              r"Screenshot\(\s*controller: _shot,\s*child: StatsShareCard\(\s*answered: items\.length,\s*received: _received,\s*correct: correct,\s*recent: items,\s*\),\s*\),\s*const SizedBox\(height: 14\),\s*DefiButton\(\s*label: 'Partager mon bilan',\s*icon: Icons\.share_rounded,\s*onPressed: \(\) => DefiShare\.captureAndShare\(\s*_shot,\s*'(?:[^'\\]|\\.)*',\s*fileName: 'h_bible_bilan\.png',\s*\),\s*\),",
+              BILAN2, 'bloc bilan answers')
+          ecrire(p, s)
+          print('ok : defi_answers.dart')
+
           # ---------- couleurs : defiGood -> defiGoodOf(context) ----------
           for p in ('lib/defi/defi_screens/defi_result.dart', 'lib/defi/defi_screens/defi_answers.dart', 'lib/defi/defi_screens/defi_create.dart'):
               s = lire(p)
@@ -610,11 +635,11 @@ jobs:
           cat > "$RUNNER_TEMP/entry.md" <<'MDEOF'
           ### @@DATE@@ WAT — Claude (claude.ai · Sonnet 5.5, via H-BIBLE-OPERATIONS/defis_partage_theme) — feat
           - **Demande de Hans** : rendre les Défis plus attrayants ; image de partage dans le thème de l'application (pas de couleurs étrangères) ; fond personnalisable (image de la galerie ou fonds existants) comme pour le partage de versets.
-          - **Fait** : (1) nouveau `lib/defi/defi_share_studio.dart` : aperçu de l'image, choix du fond (dégradé de l'app par défaut, image de la galerie, ou les 18 fonds du partage de versets), curseur d'assombrissement, boutons Partager et Enregistrer dans la galerie ; utilisé pour l'image du défi (`ShareChallengeScreen`) et celle du bilan (`ResultScreen`). (2) `ChallengeShareCard` et `StatsShareCard` acceptent un fond (`background`, `overlay`). (3) couleurs : le vert `#4ADE80` et le rouge `#F87171` sont retirés : réussite = encre du thème (blanc en sombre, noir en clair ; blanc sur l'image de bilan, toujours sombre), erreur = `Colors.redAccent` (rouge d'erreur de l'app, comme `GlassSnackBar`). (4) titre des pages Défis : Outfit 24, graisse 900, espacement -0,5, casse de phrase, comme Paramètres.
+          - **Fait** : (1) nouveau `lib/defi/defi_share_studio.dart` : aperçu de l'image, choix du fond (dégradé de l'app par défaut, image de la galerie, ou les 18 fonds du partage de versets), curseur d'assombrissement, boutons Partager et Enregistrer dans la galerie ; utilisé pour l'image du défi (`ShareChallengeScreen`) et le bilan (`ResultScreen` et « Mes réponses »). (2) `ChallengeShareCard` et `StatsShareCard` acceptent un fond (`background`, `overlay`). (3) couleurs : le vert `#4ADE80` et le rouge `#F87171` sont retirés : réussite = encre du thème (blanc en sombre, noir en clair ; blanc sur l'image de bilan, toujours sombre), erreur = `Colors.redAccent` (rouge d'erreur de l'app, comme `GlassSnackBar`). (4) titre des pages Défis : Outfit 24, graisse 900, espacement -0,5, casse de phrase, comme Paramètres.
           - **Pourquoi** : Hans veut une Bible uniforme, des images de partage dans le thème, et pouvoir personnaliser le fond comme pour les versets.
           - **Fichiers** : `lib/defi/defi_share_studio.dart` (nouveau), `lib/defi/defi_widgets.dart`, `lib/defi/defi_screens.dart`, `lib/defi/defi_screens/defi_share.dart`, `defi_result.dart`, `defi_answers.dart`, `defi_create.dart`, `docs/ai/AI_CHANGELOG.md`.
           - **Vérifié** : `flutter analyze` comparé à main : avant : @@BEFORE@@ problèmes, après : @@AFTER@@ problèmes, 0 nouveau ; `flutter build web --release` réussi. Pas d'essai sur téléphone.
-          - **À savoir / suite** : **À tester sur téléphone** (créer un défi puis partager : fond, curseur, galerie, enregistrement ; bilan après une réponse). Les 18 fonds sont recopiés de `share_image_selector.dart` (liste à factoriser plus tard). Le partage de versets garde sa bordure de sélection `pinkAccent` (non modifiée). Pas encore fait : mode solo « Défi du jour », séries, badges. Pour annuler : `git revert` du commit « feat(défis) ».
+          - **À savoir / suite** : **À tester sur téléphone** (créer un défi puis partager : fond, curseur, galerie, enregistrement ; bilan après une réponse ; « Mes réponses »). Les 18 fonds sont recopiés de `share_image_selector.dart` (liste à factoriser plus tard). Le partage de versets garde sa bordure de sélection `pinkAccent` (non modifiée). Pas encore fait : mode solo « Défi du jour », séries, badges. Pour annuler : `git revert` du commit « feat(défis) ».
           MDEOF
 
           cd "$W/main"
