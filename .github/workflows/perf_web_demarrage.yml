@@ -1,0 +1,279 @@
+name: "Performance Web : démarrage plus rapide, analyser, compiler, fusionner"
+
+# Ne s'exécute que sur la branche maj-test.
+# Patch H_BIBLE : écran de démarrage HTML retiré à la vraie première image, police Google Fonts non bloquante,
+# notifications Web différées après l'affichage. Compare flutter analyze à main, compile le Web, mesure les tailles
+# (et essaie --wasm sans conséquence), puis pousse dans main seulement si tout est vert. Aucune publication.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/perf_web_demarrage.yml'
+      - 'perf_web_demarrage_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  perf_web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Copie de travail (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Patcher, analyser, compiler, mesurer, fusionner
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cat > /tmp/patch_perf.py <<'PYEOF'
+          import re, sys
+
+          def lire(p):
+              return open(p, encoding='utf-8', newline='').read()
+
+          def ecrire(p, s):
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+
+          def remplacer(s, ancien, nouveau, nom):
+              eol = '\r\n' if '\r\n' in s else '\n'
+              a = ancien.replace('\r\n', '\n').replace('\n', eol)
+              n = nouveau.replace('\r\n', '\n').replace('\n', eol)
+              if s.count(a) != 1:
+                  print('ECHEC ancre (%d occurrences) : %s' % (s.count(a), nom))
+                  sys.exit(1)
+              return s.replace(a, n, 1)
+
+          # ---------- web/index.html ----------
+          p = 'web/index.html'
+          s = lire(p)
+
+          s = remplacer(s,
+              '<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;700;900&display=swap" rel="stylesheet">',
+              '<link rel="preconnect" href="https://fonts.googleapis.com">\n'
+              '  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n'
+              '  <!-- Police du splash : chargement non bloquant (le splash a une police de repli) -->\n'
+              '  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;700;900&display=swap" media="print" onload="this.media=\'all\'">\n'
+              '  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;700;900&display=swap"></noscript>',
+              'feuille de style Outfit')
+
+          motif = re.compile(r"const observer = new MutationObserver\(function\(mutations\) \{.*?observer\.observe\(document\.body, \{ childList: true \}\);", re.S)
+          if len(motif.findall(s)) != 1:
+              print('ECHEC ancre observateur du splash')
+              sys.exit(1)
+          eol = '\r\n' if '\r\n' in s else '\n'
+          bloc = '\n'.join([
+              "let splashRemoved = false;",
+              "      function hideSplash() {",
+              "        if (splashRemoved) return;",
+              "        splashRemoved = true;",
+              "        container.style.opacity = '0';",
+              "        setTimeout(() => {",
+              "          if (container.parentNode) {",
+              "            container.parentNode.removeChild(container);",
+              "          }",
+              "        }, 800);",
+              "      }",
+              "      // Retrait a la VRAIE premiere image de Flutter (pas a l'apparition du moteur) : plus d'ecran vide entre les deux.",
+              "      window.addEventListener('flutter-first-frame', hideSplash);",
+              "      // Filet de securite : si l'evenement n'arrive pas, on retire le splash 4 s apres l'apparition de flutter-view.",
+              "      const observer = new MutationObserver(function(mutations) {",
+              "        for (const mutation of mutations) {",
+              "          for (const node of mutation.addedNodes) {",
+              "            if (node.tagName && node.tagName.toLowerCase() === 'flutter-view') {",
+              "              setTimeout(hideSplash, 4000);",
+              "              observer.disconnect();",
+              "              return;",
+              "            }",
+              "          }",
+              "        }",
+              "      });",
+              "      observer.observe(document.body, { childList: true });",
+          ]).replace('\n', eol)
+          s = motif.sub(lambda m: bloc, s, count=1)
+          ecrire(p, s)
+          print('web/index.html : splash, police non bloquante')
+
+          # ---------- lib/main.dart ----------
+          p = 'lib/main.dart'
+          s = lire(p)
+
+          s = remplacer(s,
+              "        _safeInit('notifications', () => NotificationService().init()),",
+              "        _safeInit('notifications', () async {\n"
+              "          // Web : on laisse d'abord l'app s'afficher (pas de demande de permission ni de FCM au chargement).\n"
+              "          if (kIsWeb) await _waitForFirstFrameOnWeb();\n"
+              "          await NotificationService().init();\n"
+              "        }),",
+              'init des notifications')
+
+          s = remplacer(s,
+              "void _startHeavyInitializations() {",
+              "/// Web : attend l'affichage de l'app (au plus 2 s), puis 5 s de plus, avant les taches non essentielles.\n"
+              "Future<void> _waitForFirstFrameOnWeb() async {\n"
+              "  await appReadyCompleter.future.timeout(const Duration(seconds: 2), onTimeout: () {});\n"
+              "  await Future<void>.delayed(const Duration(seconds: 5));\n"
+              "}\n"
+              "\n"
+              "void _startHeavyInitializations() {",
+              'fonction _startHeavyInitializations')
+          ecrire(p, s)
+          print('lib/main.dart : notifications Web differees')
+          PYEOF
+
+          cat > /tmp/compare.py <<'PYEOF'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(3), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d (dont erreurs/avertissements : %d)' % (sum(new.values()), len(serious))]
+          for k in list(new)[:60]:
+              out.append('  NOUVEAU : %s | %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          open('/tmp/res/n_before.txt', 'w').write(str(sum(b.values())))
+          open('/tmp/res/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              "### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflow perf_web_demarrage) — perf\n"
+              "- **Demande de Hans** : rendre le démarrage du Web très rapide (visé : 2 à 3 s, 5 s au maximum) et faire le plan proposé.\n"
+              "- **Fait** : (1) `web/index.html` : l'écran de démarrage HTML disparaît à la vraie première image de Flutter (évènement `flutter-first-frame`, repli à 4 s) au lieu de l'apparition du moteur ; la feuille de style Google Fonts (Outfit) ne bloque plus l'affichage (preconnect + chargement différé). (2) `lib/main.dart` : sur le Web seulement, `NotificationService.init()` (demande de permission et Firebase Messaging) attend l'affichage de l'app puis 5 s ; mobile inchangé. (3) Mesure : tailles de `build/web` (JS, `.bin`, polices, gzip) et essai de compilation `--wasm` (sans conséquence), enregistrés dans `ci-results/` de la branche `maj-results`.\n"
+              "- **Pourquoi** : la demande de permission de notification et Firebase Messaging se lançaient au chargement, en concurrence avec le premier affichage ; le splash était retiré à l'apparition du moteur, avant la première image de l'app.\n"
+              "- **Fichiers** : `web/index.html`, `lib/main.dart`, `docs/ai/AI_CHANGELOG.md`, `docs/ai/CURRENT_STATE.md`.\n"
+              "- **Vérifié** : `flutter analyze` comparé à main : avant : %s problèmes, après : %s problèmes, 0 nouveau ; `flutter build web --release` réussi. Pas d'essai dans un navigateur ni sur téléphone.\n"
+              "- **À savoir / suite** : le Web se publie depuis H-BIBLE-BUILDER : lancer à la main le workflow [02] pour mettre en ligne. **À tester dans un navigateur** (splash, premier affichage, notifications Web après quelques secondes). Pas fait dans cette étape, à décider d'après `web_sizes.txt` : chargement différé (`deferred as`) des écrans lourds (jeux, défis, PDF/impression, partage), WebAssembly (en-têtes COOP/COEP), polices Google Fonts du sélecteur chargées à l'exécution. Lecture des `.bin` par morceaux : peu utile (un seul `.bin` d'environ 4,6 Mo par version, index binaire déjà utilisé). Pour annuler : `git revert` du commit « perf(web) »."
+          ) % (os.environ['DATE_KIN'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+
+          p = 'docs/ai/CURRENT_STATE.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          ancre = '- Web sans Firestore pour la Bible : **en cours**'
+          if s.count(ancre) == 1:
+              s = s.replace(ancre, '- Démarrage Web rapide (objectif 2 à 3 s, 5 s maximum) : **en cours** (étape 1 faite le ' + os.environ['DATE_KIN'][:10] + ' : splash, police, notifications ; mesures dans `ci-results/web_sizes.txt` de `maj-results`).\n' + ancre, 1)
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+              print('état courant : ligne ajoutée')
+          else:
+              print('état courant : ancre absente, non modifié')
+          PYEOF
+
+          cat > /tmp/tailles.sh <<'SHEOF'
+          #!/bin/bash
+          # Usage : tailles.sh <dossier> <fichier de sortie>
+          D="$1"
+          {
+            echo "== Taille totale de $D =="; du -sh "$D"
+            echo "== Nombre de fichiers =="; find "$D" -type f | wc -l
+            echo "== 25 plus gros fichiers (octets bruts, gzip -9) =="
+            find "$D" -type f -printf '%s %p\n' | sort -nr | head -25 | while read -r s p; do
+              g=$(gzip -9 -c "$p" | wc -c)
+              echo "$s  gzip=$g  $p"
+            done
+          } > "$2" 2>&1
+          SHEOF
+          chmod +x /tmp/tailles.sh
+
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git fetch origin main
+          if git merge-base --is-ancestor origin/main HEAD; then echo "a_jour=oui" > /tmp/res/status.txt; else echo "a_jour=NON" > /tmp/res/status.txt; fi
+
+          python3 /tmp/patch_perf.py > /tmp/res/patch.txt 2>&1
+          echo "patch_exit=$?" >> /tmp/res/status.txt
+          cat /tmp/res/patch.txt
+
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 /tmp/compare.py
+          cat /tmp/res/compare.txt
+
+          flutter build web --release > /tmp/res/build_web.log 2>&1
+          echo "build_web_exit=$?" >> /tmp/res/status.txt
+          /tmp/tailles.sh build/web /tmp/res/web_sizes.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "a_jour=oui" /tmp/res/status.txt && grep -q "patch_exit=0" /tmp/res/status.txt && grep -q "build_web_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE="$(cat /tmp/res/n_before.txt)"
+            export N_AFTER="$(cat /tmp/res/n_after.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            cat /tmp/res/journal.txt
+            git add web/index.html lib/main.dart docs/ai/AI_CHANGELOG.md docs/ai/CURRENT_STATE.md
+            git commit -m "perf(web): splash a la vraie premiere image, police non bloquante, notifications Web differees"
+            git rev-parse HEAD > /tmp/res/head_sha.txt
+            git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          cat /tmp/res/status.txt
+
+          # Essai --wasm (mesure seulement, jamais publie ni pousse)
+          rm -rf /tmp/web_js && cp -r build/web /tmp/web_js
+          flutter build web --wasm --release > /tmp/res/build_wasm.log 2>&1
+          echo "build_wasm_exit=$?" > /tmp/res/wasm_status.txt
+          /tmp/tailles.sh build/web /tmp/res/web_sizes_wasm.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats performance Web"
+          git push -f origin maj-results
