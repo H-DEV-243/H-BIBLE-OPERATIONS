@@ -1,0 +1,438 @@
+name: "Verre dépoli : réglage du flou et de l'opacité, analyser, fusionner"
+
+# Ne s'exécute que sur la branche maj-test (comme notes_actions).
+# Copie main de H_BIBLE, remplace tous les BackdropFilter(ImageFilter.blur(...)) par le widget
+# GlassBackdrop (lib/widgets/glass_backdrop.dart), ajoute les réglages AppSettings.glassBlur et
+# AppSettings.glassOpacity et la carte « Verre dépoli » dans Paramètres > Apparence.
+# Analyse (comparaison avec main), compile le Web ; pousse dans main seulement si aucun nouveau
+# problème ; sinon pousse la branche feat/verre-depoli. Aucune publication Google Play ni Web ici.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/verre_depoli.yml'
+      - 'verre_depoli_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  verre:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Copie de travail (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Modifier, analyser, compiler, fusionner
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cat > /tmp/glass_backdrop.dart <<'DARTEOF'
+          import 'dart:ui';
+          import 'package:material_ui/material_ui.dart';
+          import '../config/app_settings.dart';
+
+          /// Verre dépoli de toute l'application.
+          ///
+          /// Remplace `BackdropFilter(ImageFilter.blur(...))` : l'intensité du flou et l'opacité
+          /// du fond sont réglables dans Paramètres > Apparence > Verre dépoli.
+          /// Réglages par défaut (flou 15, opacité 0) = rendu d'origine.
+          /// Flou à 0 : aucun filtre n'est dessiné (plus léger pour le téléphone).
+          class GlassBackdrop extends StatelessWidget {
+            const GlassBackdrop({super.key, this.sigma = 15.0, this.child});
+
+            /// Flou d'origine de cet élément (au réglage par défaut).
+            final double sigma;
+            final Widget? child;
+
+            @override
+            Widget build(BuildContext context) {
+              return ListenableBuilder(
+                listenable: Listenable.merge([AppSettings.glassBlur, AppSettings.glassOpacity]),
+                builder: (context, _) {
+                  final s = sigma * AppSettings.glassBlur.value / AppSettings.glassBlurDefault;
+                  final o = AppSettings.glassOpacity.value;
+                  Widget content = child ?? const SizedBox.shrink();
+                  if (o > 0.001) {
+                    final dark = Theme.of(context).brightness == Brightness.dark;
+                    content = ColoredBox(
+                      color: (dark ? Colors.black : Colors.white).withValues(alpha: o),
+                      child: content,
+                    );
+                  }
+                  if (s < 0.05) return content;
+                  return BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: s, sigmaY: s),
+                    child: content,
+                  );
+                },
+              );
+            }
+          }
+
+          /// Carte de réglage du verre dépoli (Paramètres > Apparence).
+          class GlassIntensityCard extends StatelessWidget {
+            const GlassIntensityCard({super.key, required this.ink});
+            final Color ink;
+
+            @override
+            Widget build(BuildContext context) {
+              return Container(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                decoration: BoxDecoration(
+                  color: ink.withValues(alpha: 0.05),
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: ink.withValues(alpha: 0.08)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _GlassSliderRow(label: 'Flou', ink: ink, notifier: AppSettings.glassBlur, max: 30),
+                    _GlassSliderRow(label: 'Opacité du fond', ink: ink, notifier: AppSettings.glassOpacity, max: 0.9),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () {
+                          AppSettings.glassBlur.value = AppSettings.glassBlurDefault;
+                          AppSettings.glassOpacity.value = 0.0;
+                          AppSettings.saveGlass();
+                        },
+                        child: Text(
+                          'Réinitialiser',
+                          style: TextStyle(color: ink.withValues(alpha: 0.7)),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+
+          class _GlassSliderRow extends StatelessWidget {
+            const _GlassSliderRow({
+              required this.label,
+              required this.ink,
+              required this.notifier,
+              required this.max,
+            });
+            final String label;
+            final Color ink;
+            final ValueNotifier<double> notifier;
+            final double max;
+
+            @override
+            Widget build(BuildContext context) {
+              return ValueListenableBuilder<double>(
+                valueListenable: notifier,
+                builder: (context, v, _) => Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            label,
+                            style: TextStyle(color: ink, fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                        Text(
+                          '${(v / max * 100).round()} %',
+                          style: TextStyle(color: ink.withValues(alpha: 0.6)),
+                        ),
+                      ],
+                    ),
+                    Slider(
+                      value: v.clamp(0.0, max).toDouble(),
+                      min: 0.0,
+                      max: max,
+                      onChanged: (x) => notifier.value = x,
+                      onChangeEnd: (_) => AppSettings.saveGlass(),
+                    ),
+                  ],
+                ),
+              );
+            }
+          }
+          DARTEOF
+
+          cat > /tmp/patch_blur.py <<'PYEOF'
+          import os, re, sys
+          IMPORT = "import 'package:h_bible/widgets/glass_backdrop.dart';\n"
+          pat = re.compile(r"BackdropFilter\(\s*filter:\s*ImageFilter\.blur\(\s*sigmaX:\s*([^,]+?),\s*sigmaY:\s*[^)]+?\),")
+          part_re = re.compile(r"^part of\s+['\"]([^'\"]+)['\"];", re.M)
+          imp_re = re.compile(r"^import [^\n]*;[^\n]*\n", re.M)
+
+          def rep(m):
+              sig = m.group(1).strip()
+              if sig in ('15', '15.0'):
+                  return 'GlassBackdrop('
+              return 'GlassBackdrop(sigma: %s,' % sig
+
+          touches = []
+          besoin = set()
+          for dossier, _, fichiers in os.walk('lib'):
+              for nom in fichiers:
+                  if not nom.endswith('.dart'):
+                      continue
+                  p = os.path.join(dossier, nom).replace(os.sep, '/')
+                  if p == 'lib/widgets/glass_backdrop.dart':
+                      continue
+                  s = open(p, encoding='utf-8', newline='').read()
+                  t, n = pat.subn(rep, s)
+                  if n == 0:
+                      continue
+                  open(p, 'w', encoding='utf-8', newline='').write(t)
+                  touches.append(p)
+                  m = part_re.search(t)
+                  if m:
+                      parent = os.path.normpath(os.path.join(os.path.dirname(p), m.group(1))).replace(os.sep, '/')
+                      besoin.add(parent)
+                  else:
+                      besoin.add(p)
+
+          for p in sorted(besoin):
+              s = open(p, encoding='utf-8', newline='').read()
+              if IMPORT.strip() in s:
+                  continue
+              m = imp_re.search(s)
+              if not m:
+                  print('ECHEC : aucun import dans', p)
+                  sys.exit(1)
+              s = s[:m.end()] + IMPORT + s[m.end():]
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+              if p not in touches:
+                  touches.append(p)
+
+          open('/tmp/res/fichiers_blur.txt', 'w', encoding='utf-8').write('\n'.join(sorted(touches)) + '\n')
+          print('verre dépoli : %d fichiers modifiés' % len(touches))
+          if not touches:
+              sys.exit(1)
+          PYEOF
+
+          cat > /tmp/patch_settings.py <<'PYEOF'
+          import re, sys
+
+          def lire(p):
+              return open(p, encoding='utf-8', newline='').read()
+
+          def ecrire(p, s):
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+
+          def inserer(p, ancre, texte, avant=False):
+              s = lire(p)
+              if s.count(ancre) != 1:
+                  print('ECHEC ancre (%d trouvée(s)) dans %s : %r' % (s.count(ancre), p, ancre[:60]))
+                  sys.exit(1)
+              t = s.replace(ancre, (texte + ancre) if avant else (ancre + texte), 1)
+              ecrire(p, t)
+
+          # 1. Réglages
+          app = 'lib/config/app_settings.dart'
+          inserer(app,
+              "  static final ValueNotifier<bool> lockRotation = ValueNotifier(false);\n",
+              "\n  /// Verre dépoli : flou (0 à 30, 15 = rendu d'origine) et opacité du fond (0 à 0,9).\n"
+              "  static const double glassBlurDefault = 15.0;\n"
+              "  static final ValueNotifier<double> glassBlur = ValueNotifier(glassBlurDefault);\n"
+              "  static final ValueNotifier<double> glassOpacity = ValueNotifier(0.0);\n"
+              "  static Future<void> saveGlass() async {\n"
+              "    final prefs = await SharedPreferences.getInstance();\n"
+              "    await prefs.setDouble('glass_blur', glassBlur.value);\n"
+              "    await prefs.setDouble('glass_opacity', glassOpacity.value);\n"
+              "  }\n")
+          inserer(app,
+              "    lockRotation.value = prefs.getBool('lock_rotation') ?? false;\n",
+              "    glassBlur.value = (prefs.getDouble('glass_blur') ?? glassBlurDefault).clamp(0.0, 30.0).toDouble();\n"
+              "    glassOpacity.value = (prefs.getDouble('glass_opacity') ?? 0.0).clamp(0.0, 0.9).toDouble();\n")
+
+          # 2. Carte dans Paramètres > Apparence (avant les icônes H)
+          sec = 'lib/screens/settings_screen/settings_sections.dart'
+          inserer(sec,
+              "          if (AppSettings.featureHIcons.value) ...[\n",
+              "          SearchItem(\n"
+              "            id: 'glass',\n"
+              "            title: 'Verre dépoli',\n"
+              "            subtitle: 'Flou et opacité des fonds translucides',\n"
+              "            keywords: const ['verre', 'dépoli', 'depoli', 'flou', 'blur', 'transparence', 'opacité', 'glass', 'translucide', 'ios', 'barre', 'entête', 'fond'],\n"
+              "            isCard: true,\n"
+              "            build: (t) => GlassIntensityCard(ink: GlassUi.ink(context)),\n"
+              "          ),\n",
+              avant=True)
+
+          # 3. Import dans la bibliothèque de l'écran des réglages (les parties l'utilisent)
+          scr = 'lib/screens/settings_screen.dart'
+          s = lire(scr)
+          imp = "import 'package:h_bible/widgets/glass_backdrop.dart';\n"
+          if imp.strip() not in s:
+              m = re.search(r"^import [^\n]*;[^\n]*\n", s, re.M)
+              if not m:
+                  print('ECHEC : aucun import dans', scr)
+                  sys.exit(1)
+              ecrire(scr, s[:m.end()] + imp + s[m.end():])
+          print('réglages : OK')
+          PYEOF
+
+          cat > /tmp/fix_unused.py <<'PYEOF'
+          import re
+          n = 0
+          vus = set()
+          for l in open('/tmp/res/after.log', encoding='utf-8', errors='replace'):
+              m = re.match(r"^\s*warning • Unused import: 'dart:ui'.* • (\S+?):\d+:\d+ • unused_import\s*$", l)
+              if not m or m.group(1) in vus:
+                  continue
+              vus.add(m.group(1))
+              p = m.group(1)
+              s = open(p, encoding='utf-8', newline='').read()
+              t, k = re.subn(r"^import 'dart:ui';\r?\n", '', s, count=1, flags=re.M)
+              if k:
+                  open(p, 'w', encoding='utf-8', newline='').write(t)
+                  n += 1
+                  print('import dart:ui retiré :', p)
+          open('/tmp/res/n_unused.txt', 'w').write(str(n))
+          PYEOF
+
+          cat > /tmp/compare.py <<'PYEOF'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          serious = [k for k in new if k[0] in ('error', 'warning')]
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d (dont erreurs/avertissements : %d)' % (sum(new.values()), len(serious))]
+          for k in list(new)[:60]:
+              out.append('  NOUVEAU : %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not serious else 'KO')
+          open('/tmp/res/n_before.txt', 'w').write(str(sum(b.values())))
+          open('/tmp/res/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              '### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflow verre_depoli) — feat\n'
+              '- **Demande de Hans** : un réglage qui contrôle tous les verres dépolis de l\'application (baisser / augmenter la transparence, comme sur iOS). Modifications directes sur `main`, sans Pull Request.\n'
+              '- **Fait** : nouveau `lib/widgets/glass_backdrop.dart` : widget `GlassBackdrop` (remplace `BackdropFilter(ImageFilter.blur(...))` partout dans `lib/`, %s fichiers touchés) et carte `GlassIntensityCard` ; `AppSettings.glassBlur` (0 à 30, 15 = rendu d\'origine), `AppSettings.glassOpacity` (0 à 0,9, 0 = rendu d\'origine), enregistrés (`glass_blur`, `glass_opacity`) et rechargés au démarrage ; carte « Verre dépoli » dans Paramètres › Apparence (deux curseurs en direct + Réinitialiser), recherchable (mots : verre, flou, transparence, opacité…). Flou à 0 : aucun filtre dessiné.\n'
+              '- **Pourquoi** : le flou était écrit en dur (sigma 15) dans une vingtaine de fichiers ; un seul widget le centralise et réagit en direct aux réglages. Valeurs par défaut = rendu inchangé.\n'
+              '- **Fichiers** : `lib/widgets/glass_backdrop.dart` (nouveau), `lib/config/app_settings.dart`, `lib/screens/settings_screen.dart`, `lib/screens/settings_screen/settings_sections.dart`, tous les fichiers de `lib/` qui contenaient `BackdropFilter(ImageFilter.blur(...))` (liste : `git diff --name-only`), `docs/ai/AI_CHANGELOG.md`.\n'
+              '- **Vérifié** : `flutter analyze` comparé à main : avant : %s problèmes, après : %s problèmes, 0 nouveau ; `flutter build web --release` réussi. Pas d\'essai sur téléphone.\n'
+              '- **À savoir / suite** : **À tester sur téléphone** : Paramètres › Apparence › Verre dépoli (curseurs en direct : barre de navigation, entêtes, fenêtres du bas, menu d\'un verset), flou à 0, opacité au maximum en clair et en sombre, Réinitialiser, redémarrage (valeurs conservées). L\'opacité ajoute un voile noir (sombre) ou blanc (clair) sous les éléments en verre ; les teintes propres à chaque élément ne changent pas. Les fonds sans flou (cartes translucides simples) ne sont pas concernés. Pour annuler : `git revert` du commit « feat(verre) ».'
+          ) % (os.environ['DATE_KIN'], os.environ['N_FILES'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          # Référence : analyse de main
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          # Candidat
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git checkout -B feat/verre-depoli
+          git rev-parse origin/main > /tmp/res/main_sha.txt
+
+          python3 /tmp/patch_blur.py > /tmp/res/patch_blur.txt 2>&1
+          echo "patch_blur_exit=$?" > /tmp/res/status.txt
+          cat /tmp/res/patch_blur.txt
+          cp /tmp/glass_backdrop.dart lib/widgets/glass_backdrop.dart
+          python3 /tmp/patch_settings.py > /tmp/res/patch_settings.txt 2>&1
+          echo "patch_settings_exit=$?" >> /tmp/res/status.txt
+          cat /tmp/res/patch_settings.txt
+          grep -rn "ImageFilter.blur" lib --include=*.dart | grep -v glass_backdrop.dart > /tmp/res/restes_blur.txt
+          echo "restes_blur=$(grep -c . /tmp/res/restes_blur.txt)" >> /tmp/res/status.txt
+
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          python3 /tmp/fix_unused.py
+          if [ "$(cat /tmp/res/n_unused.txt)" != "0" ]; then
+            flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          fi
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 /tmp/compare.py
+          cat /tmp/res/compare.txt
+
+          flutter build web --release > /tmp/res/build_web.log 2>&1
+          echo "build_web_exit=$?" >> /tmp/res/status.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "patch_blur_exit=0" /tmp/res/status.txt && grep -q "patch_settings_exit=0" /tmp/res/status.txt && grep -q "build_web_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          git add lib
+          git commit -m "feat(verre): reglage du verre depoli (flou et opacite) pour toute l'application"
+          git diff --name-only HEAD~1 HEAD > /tmp/res/fichiers.txt
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE="$(cat /tmp/res/n_before.txt)"
+            export N_AFTER="$(cat /tmp/res/n_after.txt)"
+            export N_FILES="$(grep -c . /tmp/res/fichiers.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            cat /tmp/res/journal.txt
+            git add docs/ai/AI_CHANGELOG.md
+            git commit -m "docs: journal IA, verre depoli"
+            git fetch origin main
+            if git merge-base --is-ancestor origin/main HEAD; then
+              git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+            else
+              echo "push_main=NON (main a avance, a refaire)" >> /tmp/res/status.txt
+            fi
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          git push -f origin feat/verre-depoli && echo "push_branche=ok" >> /tmp/res/status.txt || echo "push_branche=ECHEC" >> /tmp/res/status.txt
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats verre dépoli"
+          git push -f origin maj-results
