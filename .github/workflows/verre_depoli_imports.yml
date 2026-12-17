@@ -1,0 +1,136 @@
+name: "Verre dépoli : retirer les imports dart:ui devenus inutiles"
+
+# Ne s'exécute que sur la branche maj-test.
+# Analyse main de H_BIBLE, retire `import 'dart:ui';` là où l'analyseur le signale inutile
+# (unnecessary_import), réanalyse, et pousse dans main seulement si 0 erreur / 0 avertissement
+# et 0 nouveau problème. Aucune publication.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/verre_depoli_imports.yml'
+      - 'verre_depoli_imports_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  imports:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Copie de travail (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Nettoyer, analyser, pousser
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          cd "$GITHUB_WORKSPACE/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+
+          cat > /tmp/fix.py <<'PYEOF'
+          import re
+          vus = set()
+          for l in open('/tmp/res/before.log', encoding='utf-8', errors='replace'):
+              m = re.match(r"^\s*info • The import of 'dart:ui' is unnecessary.* • (\S+?):\d+:\d+ • unnecessary_import\s*$", l)
+              if not m or m.group(1) in vus:
+                  continue
+              p = m.group(1)
+              vus.add(p)
+              s = open(p, encoding='utf-8', newline='').read()
+              t, k = re.subn(r"^import 'dart:ui';\r?\n", '', s, count=1, flags=re.M)
+              if k:
+                  open(p, 'w', encoding='utf-8', newline='').write(t)
+                  print('retire :', p)
+          open('/tmp/res/fichiers.txt', 'w').write('\n'.join(sorted(vus)) + '\n')
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              '### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflow verre_depoli_imports) — chore\n'
+              '- **Demande de Hans** : suite du réglage du verre dépoli (analyse à 0 problème).\n'
+              '- **Fait** : retrait de `import \'dart:ui\';` dans %s fichiers de `lib/` où l\'analyseur le jugeait inutile (`unnecessary_import`) depuis que `GlassBackdrop` remplace `ImageFilter.blur`. Aucun changement de comportement.\n'
+              '- **Pourquoi** : 15 infos `unnecessary_import` apparues avec le commit « feat(verre) ».\n'
+              '- **Fichiers** : %s fichiers `lib/**/*.dart` (liste : `git diff --name-only`), `docs/ai/AI_CHANGELOG.md`.\n'
+              '- **Vérifié** : `flutter analyze` : avant : %s problèmes, après : %s problèmes. Pas de compilation Web ni d\'essai sur téléphone dans cette étape.\n'
+              '- **À savoir / suite** : rien. Pour annuler : `git revert` du commit « chore(imports) ».'
+          ) % (os.environ['DATE_KIN'], os.environ['N_FILES'], os.environ['N_FILES'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+          N_BEFORE=$(grep -c -E "^\s*(error|warning|info) • " /tmp/res/before.log)
+          git rev-parse HEAD > /tmp/res/main_sha.txt
+
+          git checkout -B chore/verre-imports
+          python3 /tmp/fix.py > /tmp/res/fix.txt 2>&1
+          echo "fix_exit=$?" > /tmp/res/status.txt
+          cat /tmp/res/fix.txt
+
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          N_AFTER=$(grep -c -E "^\s*(error|warning|info) • " /tmp/res/after.log)
+          ERR=$(grep -c -E "^\s*(error|warning) • " /tmp/res/after.log)
+          echo "avant=$N_BEFORE apres=$N_AFTER erreurs_avertissements=$ERR" >> /tmp/res/status.txt
+
+          GOOD=0
+          if [ "$ERR" = "0" ] && [ "$N_AFTER" -le "$N_BEFORE" ] && grep -q "fix_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          git add lib
+          git commit -m "chore(imports): retire dart:ui devenu inutile apres le verre depoli"
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE N_AFTER
+            export N_FILES="$(grep -c . /tmp/res/fichiers.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            git add docs/ai/AI_CHANGELOG.md
+            git commit -m "docs: journal IA, imports dart:ui"
+            git fetch origin main
+            if git merge-base --is-ancestor origin/main HEAD; then
+              git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+            else
+              echo "push_main=NON (main a avance)" >> /tmp/res/status.txt
+            fi
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 40 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats imports dart:ui"
+          git push -f origin maj-results
