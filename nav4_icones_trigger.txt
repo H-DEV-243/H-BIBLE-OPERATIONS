@@ -1,0 +1,1 @@
+nav4_icones_trigger.txt : 2026-12-17 (barre a 4 icones, 2 du milieu glissantes)
