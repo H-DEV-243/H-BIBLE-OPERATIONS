@@ -1,0 +1,85 @@
+name: "Verre dépoli par défaut : entrée de journal manquante"
+
+# Ne s'exécute que sur la branche maj-test.
+# Le workflow glass_defaut a poussé le code dans main mais son entrée de journal a échoué
+# (caractère % dans le texte). Ce workflow ajoute seulement l'entrée dans docs/ai/AI_CHANGELOG.md.
+# Ne touche pas au code, ne publie rien.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/glass_journal.yml'
+      - 'glass_journal_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  journal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Copie de travail (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+
+      - name: Ajouter l'entrée et pousser
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          cd "$GITHUB_WORKSPACE/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          if 'via workflow glass_defaut' in s:
+              print('entrée déjà présente')
+              sys.exit(2)
+          entry = (
+              '### ' + os.environ['DATE_KIN'] + ' WAT — Claude (claude.ai · Sonnet 5.5, via workflow glass_defaut) — feat\n'
+              '- **Demande de Hans** : régler le verre dépoli par défaut à 20 % de flou et 0 % d\'opacité. Modifications directes sur `main`, sans Pull Request.\n'
+              '- **Fait** : `AppSettings.glassBlurStart = 6.0` (20 % de la plage 0 à 30) devient la valeur de départ, de chargement par défaut et de « Réinitialiser » ; `glassBlurDefault = 15.0` reste la référence de calcul (15 = flou d\'origine des éléments). Opacité par défaut : 0 %.\n'
+              '- **Pourquoi** : choix de Hans ; le rendu par défaut est désormais plus léger (flou à 40 % de l\'ancien).\n'
+              '- **Fichiers** : `lib/config/app_settings.dart`, `lib/widgets/glass_backdrop.dart`, `docs/ai/AI_CHANGELOG.md`.\n'
+              '- **Vérifié** : `flutter analyze` comparé à main par le workflow glass_defaut : aucun nouveau problème. Pas de compilation Web ni d\'essai sur téléphone dans cette étape. L\'entrée de journal a été ajoutée après coup (premier essai échoué).\n'
+              '- **À savoir / suite** : une valeur déjà enregistrée sur un téléphone (curseur déplacé avant ce changement) est conservée ; « Réinitialiser » applique le nouveau défaut. **À tester sur téléphone.** Pour annuler : `git revert` du commit « feat(verre) défaut ».'
+          )
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+          python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+          echo "journal_exit=$?" > /tmp/res/status.txt
+          cat /tmp/res/journal.txt
+          if grep -q "journal_exit=0" /tmp/res/status.txt; then
+            git add docs/ai/AI_CHANGELOG.md
+            git commit -m "docs: journal IA, verre depoli par defaut"
+            git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+          else
+            echo "push_main=NON" >> /tmp/res/status.txt
+          fi
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats journal verre dépoli"
+          git push -f origin maj-results
