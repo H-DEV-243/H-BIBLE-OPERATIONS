@@ -1,0 +1,1 @@
+nav4_fix_trigger.txt : 2026-12-17 (nettoyage du code mort de la fleche, puis fusion)

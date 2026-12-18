@@ -1,0 +1,169 @@
+name: "Barre 4 icônes : corriger le code mort, analyser, fusionner"
+
+# Ne s'exécute que sur la branche maj-test.
+# Reprend la branche feat/nav-4-icones de H_BIBLE (produite par nav4_icones), retire la variable
+# `overflowSelected` devenue constante (dead_code), analyse contre main, compile le Web et fusionne
+# dans main (avance rapide) seulement si aucun nouveau problème. Aucune publication.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/nav4_fix.yml'
+      - 'nav4_fix_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Candidat (feat/nav-4-icones)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'feat/nav-4-icones'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Corriger, analyser, compiler, fusionner
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cat > /tmp/fix_nav.py <<'PYEOF'
+          import re, sys
+          P = 'lib/screens/main_app_scaffold.dart'
+          s = open(P, encoding='utf-8', newline='').read()
+          s, n1 = re.subn(r"\n[ \t]*final overflowSelected = false;", "", s)
+          s, n2 = re.subn(r"\(_isMenuExpanded \|\| overflowSelected\)", "_isMenuExpanded", s)
+          s, n3 = re.subn(r"\(overflowSelected && !_isMenuExpanded\)\s*\?\s*_tabIcons\[current\]\s*:\s*Icons\.keyboard_arrow_up_rounded", "Icons.keyboard_arrow_up_rounded", s)
+          s, n4 = re.subn(r"size:\s*\(overflowSelected && !_isMenuExpanded\)\s*\?\s*28\s*:\s*32", "size: 32", s)
+          print('remplacements :', n1, n2, n3, n4)
+          if 'overflowSelected' in s or n1 != 1 or n3 != 1 or n4 != 1:
+              print('ECHEC : overflowSelected encore présent ou motifs non trouvés')
+              sys.exit(1)
+          open(P, 'w', encoding='utf-8', newline='').write(s)
+          PYEOF
+
+          cat > /tmp/compare.py <<'PYEOF'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d' % sum(new.values())]
+          for k in list(new)[:60]:
+              out.append('  NOUVEAU : %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not new else 'KO')
+          open('/tmp/res/n_before.txt', 'w').write(str(sum(b.values())))
+          open('/tmp/res/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              '### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflows nav4_icones et nav4_fix) — feat\n'
+              '- **Demande de Hans** : la barre d\'icônes défilante ne lui plaît pas ; il veut toujours 4 icônes comme avant, avec un espacement régulier ; Accueil et la flèche du menu restent fixes ; seules les 2 icônes du milieu changent quand on glisse ; le tout très intelligent. Modifications directes sur `main`, sans Pull Request.\n'
+              '- **Fait** : `main_app_scaffold.dart` : la bande défilante (`_buildNavStrip`) est remplacée par 4 emplacements : Accueil fixe (largeur 70, comme la flèche), milieu `_buildMiddlePager` (`PageView` par paires : Recherche + Favoris, Notes + Péricopes, Personnages + Paramètres, 3 points indicateurs), flèche du menu rapide fixe (elle affiche toujours la flèche ; variable `overflowSelected` retirée). Intelligence : la barre suit l\'onglet courant (toucher ou balayage de page) en glissant vers sa paire ; si Hans regarde une autre paire sans choisir, retour automatique après 4 secondes ; vibration légère à chaque glissement ; si un onglet est désactivé à distance, la dernière paire reprend l\'icône précédente pour rester à 2. Le balayage entre onglets (contenu) est conservé. Le menu rapide (flèche) garde ses icônes et Défis.\n'
+              '- **Pourquoi** : la bande à défilement libre montrait un nombre d\'icônes variable ; Hans veut 4 emplacements constants.\n'
+              '- **Fichiers** : `lib/screens/main_app_scaffold.dart`, `docs/ai/AI_CHANGELOG.md`.\n'
+              '- **Vérifié** : `flutter analyze` comparé à main : avant : %s problèmes, après : %s problèmes, 0 nouveau ; `flutter build web --release` réussi. Pas d\'essai sur téléphone.\n'
+              '- **À savoir / suite** : **À tester sur téléphone** : espacement des 4 icônes (Accueil et flèche en largeur fixe 70, paires au milieu : vérifier l\'équilibre sur petit et grand écran), glissement de la paire, retour après 4 s, suivi de l\'onglet quand on balaie le contenu, tutoriel d\'accueil (position de la flèche). Pour annuler : `git revert` des commits « feat(navigation) ».'
+          ) % (os.environ['DATE_KIN'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          open(p, 'w', encoding='utf-8', newline='').write(s)
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git fetch origin main
+          git rev-parse origin/main > /tmp/res/main_sha.txt
+          if git merge-base --is-ancestor origin/main HEAD; then echo "a_jour=oui" > /tmp/res/status.txt; else echo "a_jour=NON" > /tmp/res/status.txt; fi
+
+          python3 /tmp/fix_nav.py > /tmp/res/fix_nav.txt 2>&1
+          echo "fix_nav_exit=$?" >> /tmp/res/status.txt
+          cat /tmp/res/fix_nav.txt
+
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 /tmp/compare.py
+          cat /tmp/res/compare.txt
+
+          flutter build web --release > /tmp/res/build_web.log 2>&1
+          echo "build_web_exit=$?" >> /tmp/res/status.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "a_jour=oui" /tmp/res/status.txt && grep -q "fix_nav_exit=0" /tmp/res/status.txt && grep -q "build_web_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          git add lib
+          git commit -m "fix(navigation): retire le code mort de la fleche du menu rapide"
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE="$(cat /tmp/res/n_before.txt)"
+            export N_AFTER="$(cat /tmp/res/n_after.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            cat /tmp/res/journal.txt
+            git add docs/ai/AI_CHANGELOG.md
+            git commit -m "docs: journal IA, barre 4 icones"
+            git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          git push -f origin HEAD:feat/nav-4-icones
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats correction barre 4 icônes"
+          git push -f origin maj-results
