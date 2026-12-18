@@ -1,0 +1,187 @@
+name: "Verre dépoli : valeurs par défaut 20 % de flou, 0 % d'opacité"
+
+# Ne s'exécute que sur la branche maj-test.
+# Copie main de H_BIBLE, change la valeur de départ du flou (6 sur 30 = 20 %) sans toucher
+# à la référence de calcul (15 = rendu d'origine), analyse contre main, pousse dans main
+# seulement si aucun nouveau problème. Aucune publication.
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - '.github/workflows/glass_defaut.yml'
+      - 'glass_defaut_trigger.txt'
+
+permissions:
+  contents: read
+
+jobs:
+  defaut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Référence (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: main
+
+      - name: Copie de travail (main)
+        uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+          fetch-depth: 0
+
+      - name: Installer Flutter 3.50.1
+        continue-on-error: true
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          flutter-version: '3.50.1'
+
+      - name: Modifier, analyser, pousser
+        run: |
+          set +e
+          mkdir -p /tmp/res
+          W="$GITHUB_WORKSPACE"
+
+          cat > /tmp/patch.py <<'PYEOF'
+          import sys
+          def lire(p):
+              return open(p, encoding='utf-8', newline='').read()
+          def ecrire(p, s):
+              open(p, 'w', encoding='utf-8', newline='').write(s)
+          def remplacer(p, ancre, nouveau):
+              s = lire(p)
+              if s.count(ancre) != 1:
+                  print('ECHEC ancre (%d) dans %s : %r' % (s.count(ancre), p, ancre[:70]))
+                  sys.exit(1)
+              ecrire(p, s.replace(ancre, nouveau, 1))
+
+          app = 'lib/config/app_settings.dart'
+          remplacer(app,
+              "  static const double glassBlurDefault = 15.0;\n",
+              "  static const double glassBlurDefault = 15.0; // référence de calcul : 15 = rendu d'origine\n"
+              "  static const double glassBlurStart = 6.0; // valeur de départ et de réinitialisation : 20 %\n")
+          remplacer(app,
+              "ValueNotifier(glassBlurDefault);",
+              "ValueNotifier(glassBlurStart);")
+          remplacer(app,
+              "(prefs.getDouble('glass_blur') ?? glassBlurDefault)",
+              "(prefs.getDouble('glass_blur') ?? glassBlurStart)")
+          remplacer('lib/widgets/glass_backdrop.dart',
+              "AppSettings.glassBlur.value = AppSettings.glassBlurDefault;",
+              "AppSettings.glassBlur.value = AppSettings.glassBlurStart;")
+          print('defaut : OK')
+          PYEOF
+
+          cat > /tmp/compare.py <<'PYEOF'
+          import re, collections
+          def load(p):
+              c = collections.Counter()
+              for l in open(p, encoding='utf-8', errors='replace'):
+                  m = re.match(r'^\s*(error|warning|info) • (.*) • (\S+?):\d+:\d+ • (\S+)\s*$', l)
+                  if m:
+                      c[(m.group(1), m.group(2), m.group(4))] += 1
+              return c
+          b = load('/tmp/res/before.log')
+          a = load('/tmp/res/after.log')
+          new = a - b
+          out = ['avant : %d problèmes, après : %d problèmes' % (sum(b.values()), sum(a.values())),
+                 'nouveaux : %d' % sum(new.values())]
+          for k in list(new)[:60]:
+              out.append('  NOUVEAU : %s | %s | %s' % k)
+          open('/tmp/res/compare.txt', 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          open('/tmp/res/analyze_ok.txt', 'w').write('OK' if not new else 'KO')
+          open('/tmp/res/n_before.txt', 'w').write(str(sum(b.values())))
+          open('/tmp/res/n_after.txt', 'w').write(str(sum(a.values())))
+          PYEOF
+
+          cat > /tmp/journal.py <<'PYEOF'
+          import os, sys
+          p = 'docs/ai/AI_CHANGELOG.md'
+          s = open(p, encoding='utf-8', newline='').read()
+          marker = '<!-- NOUVELLES ENTRÉES CI-DESSOUS -->'
+          if s.count(marker) != 1:
+              print('ECHEC marqueur journal')
+              sys.exit(1)
+          entry = (
+              '### %s WAT — Claude (claude.ai · Sonnet 5.5, via workflow glass_defaut) — feat\n'
+              '- **Demande de Hans** : régler le verre dépoli par défaut à 20 % de flou et 0 % d\'opacité. Modifications directes sur `main`, sans Pull Request.\n'
+              '- **Fait** : `AppSettings.glassBlurStart = 6.0` (20 % de la plage 0 à 30) devient la valeur de départ, de chargement par défaut et de « Réinitialiser » ; `glassBlurDefault = 15.0` reste la référence de calcul (15 = flou d\'origine des éléments). Opacité par défaut : 0 %.\n'
+              '- **Pourquoi** : choix de Hans ; le rendu par défaut est désormais plus léger (flou à 40 % de l\'ancien).\n'
+              '- **Fichiers** : `lib/config/app_settings.dart`, `lib/widgets/glass_backdrop.dart`, `docs/ai/AI_CHANGELOG.md`.\n'
+              '- **Vérifié** : `flutter analyze` comparé à main : avant : %s problèmes, après : %s problèmes, 0 nouveau. Pas de compilation Web ni d\'essai sur téléphone dans cette étape.\n'
+              '- **À savoir / suite** : une valeur déjà enregistrée sur un téléphone (curseur déplacé avant ce changement) est conservée ; « Réinitialiser » applique le nouveau défaut. **À tester sur téléphone.** Pour annuler : `git revert` du commit « feat(verre) défaut ».'
+          ) % (os.environ['DATE_KIN'], os.environ['N_BEFORE'], os.environ['N_AFTER'])
+          s = s.replace(marker, marker + '\n\n\n' + entry, 1)
+          ecr = open(p, 'w', encoding='utf-8', newline='')
+          ecr.write(s)
+          ecr.close()
+          print('journal : entrée ajoutée')
+          PYEOF
+
+          cd "$W/main"
+          flutter pub get > /tmp/res/pubget_main.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress_main.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/before.log 2>&1
+
+          cd "$W/repo"
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git rev-parse origin/main > /tmp/res/main_sha.txt
+
+          python3 /tmp/patch.py > /tmp/res/patch.txt 2>&1
+          echo "patch_exit=$?" > /tmp/res/status.txt
+          cat /tmp/res/patch.txt
+
+          flutter pub get > /tmp/res/pubget.log 2>&1
+          python3 scripts/compress_to_bin.py > /tmp/res/compress.log 2>&1
+          flutter analyze --no-fatal-warnings --no-fatal-infos > /tmp/res/after.log 2>&1
+          grep -c " error • " /tmp/res/after.log > /tmp/res/after_errors.txt
+          python3 /tmp/compare.py
+          cat /tmp/res/compare.txt
+
+          GOOD=0
+          if [ "$(cat /tmp/res/analyze_ok.txt)" = "OK" ] && [ "$(cat /tmp/res/after_errors.txt)" = "0" ] && grep -q "patch_exit=0" /tmp/res/status.txt; then GOOD=1; fi
+          echo "bon=$GOOD" >> /tmp/res/status.txt
+
+          git checkout -B feat/glass-defaut
+          git add lib
+          git commit -m "feat(verre): defaut 20 % de flou et 0 % d'opacite"
+
+          if [ "$GOOD" = "1" ]; then
+            export DATE_KIN="$(TZ=Africa/Kinshasa date '+%Y-%m-%d %H:%M')"
+            export N_BEFORE="$(cat /tmp/res/n_before.txt)"
+            export N_AFTER="$(cat /tmp/res/n_after.txt)"
+            python3 /tmp/journal.py > /tmp/res/journal.txt 2>&1
+            echo "journal_exit=$?" >> /tmp/res/status.txt
+            cat /tmp/res/journal.txt
+            git add docs/ai/AI_CHANGELOG.md
+            git commit -m "docs: journal IA, verre depoli par defaut"
+            git fetch origin main
+            if git merge-base --is-ancestor origin/main HEAD; then
+              git push origin HEAD:main && echo "push_main=ok" >> /tmp/res/status.txt || echo "push_main=ECHEC" >> /tmp/res/status.txt
+            else
+              echo "push_main=NON (main a avance)" >> /tmp/res/status.txt
+            fi
+          else
+            echo "push_main=NON (verification non passee)" >> /tmp/res/status.txt
+          fi
+          git push -f origin feat/glass-defaut
+          cat /tmp/res/status.txt
+
+          mkdir -p /tmp/out
+          for f in /tmp/res/*.log; do tail -n 60 "$f" > "/tmp/out/$(basename "$f")"; done
+          cp /tmp/res/*.txt /tmp/out/ 2>/dev/null
+          git checkout -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp /tmp/out/* ci-results/
+          git add -f ci-results
+          git commit -m "ci: résultats verre dépoli par défaut"
+          git push -f origin maj-results

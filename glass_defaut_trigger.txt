@@ -1,0 +1,1 @@
+glass_defaut_trigger.txt : 2026-12-17 (verre depoli : defaut 20 %, opacite 0 %)
