@@ -1,0 +1,1 @@
+Déclenche l’export CSV de la table h_bible de assets/h_bible.db.
