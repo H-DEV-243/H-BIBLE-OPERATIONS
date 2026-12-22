@@ -110,22 +110,24 @@ jobs:
             exit 1
           fi
 
-          cd h-bible
-          git config user.name "h-ci"
-          git config user.email "ci@hmbtech.dev"
-          git remote set-url origin "https://x-access-token:$GH_PRIVATE_TOKEN@github.com/H-DEV-243/H_BIBLE.git"
-          git fetch --no-tags origin refs/heads/maj-results:refs/remotes/origin/maj-results
-          git checkout --force -B maj-results refs/remotes/origin/maj-results
+          PUSH_REPO="$RUNNER_TEMP/h-bible-results"
+          mkdir -p "$PUSH_REPO"
+          git -C "$PUSH_REPO" init -q
+          git -C "$PUSH_REPO" remote add origin "https://x-access-token:$GH_PRIVATE_TOKEN@github.com/H-DEV-243/H_BIBLE.git"
+          git -C "$PUSH_REPO" fetch -q --no-tags --depth=1 origin refs/heads/maj-results
+          git -C "$PUSH_REPO" checkout -q -B maj-results FETCH_HEAD
+          git -C "$PUSH_REPO" config user.name "h-ci"
+          git -C "$PUSH_REPO" config user.email "ci@hmbtech.dev"
 
-          mkdir -p exports
-          cp "$RUNNER_TEMP/bible_versets.csv" exports/bible_versets.csv
-          git add -- exports/bible_versets.csv
+          mkdir -p "$PUSH_REPO/exports"
+          cp "$RUNNER_TEMP/bible_versets.csv" "$PUSH_REPO/exports/bible_versets.csv"
+          git -C "$PUSH_REPO" add -- exports/bible_versets.csv
 
-          if git diff --cached --quiet; then
+          if git -C "$PUSH_REPO" diff --cached --quiet; then
             echo "Le CSV est déjà à jour."
           else
-            git commit -q -m "data: export CSV de la table h_bible"
-            git push -q origin HEAD:refs/heads/maj-results
+            git -C "$PUSH_REPO" commit -q -m "data: export CSV de la table h_bible"
+            git -C "$PUSH_REPO" push -q origin HEAD:refs/heads/maj-results
             echo "CSV enregistré dans H_BIBLE/maj-results."
           fi
 
