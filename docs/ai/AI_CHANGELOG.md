@@ -4,6 +4,15 @@ Une entrée par tâche, la plus récente en haut. Utiliser exclusivement GMT (UT
 
 <!-- NOUVELLES ENTRÉES CI-DESSOUS -->
 
+### 2026-12-22 13:53 GMT — ChatGPT (GPT-6) — build
+- **Demande de Hans** : créer un workflow qui convertit en CSV la table des versets de la base biblique, sans exporter les autres tables.
+- **Fait** : ajout de `.github/workflows/export_bible_csv.yml` et de son déclencheur. Le workflow récupère uniquement `assets/h_bible.db` depuis `H-DEV-243/H_BIBLE@main`, ouvre SQLite en lecture seule, vérifie la présence de la table `h_bible`, puis exporte toutes ses colonnes et lignes en `bible_versets.csv` UTF-8 avec BOM. Le CSV est poussé dans `H_BIBLE`, branche privée `maj-results`, chemin `exports/bible_versets.csv`. Le catalogue des workflows est mis à jour.
+- **Pourquoi** : fournir le texte biblique brut pour une classification ultérieure par une autre IA, sans modifier la base source ni le code de l'application et sans exposer le contenu dans les logs du dépôt public.
+- **Fichiers** : `.github/workflows/export_bible_csv.yml`, `export_bible_csv_trigger.txt`, `docs/WORKFLOWS.md`, `docs/ai/AI_CHANGELOG.md`.
+- **Vérifié** : présence confirmée de `assets/h_bible.db` (33 624 064 octets) et de la branche privée `maj-results` ; workflow relu après correction de l'étape de dépôt pour isoler le clone de sortie. Exécution GitHub Actions et export CSV à confirmer.
+- **À savoir / suite** : le secret `GH_PRIVATE_TOKEN` doit être présent dans les secrets Actions de H-BIBLE-OPERATIONS, avec lecture de `H_BIBLE` et écriture sur `maj-results`. Le CSV sera disponible dans `H-DEV-243/H_BIBLE/maj-results/exports/bible_versets.csv` après un run réussi. Aucun build ni publication Play Store n'est déclenché.
+
+
 ### 2026-12-11 12:41 GMT — Claude (claude.ai · Sonnet 5.5) — docs
 - **Demande de Hans** : faire désormais les workflows d'opérations ponctuelles dans H-BIBLE-OPERATIONS et plus dans H-BIBLE-BUILDER, pour ne pas encombrer les dépôts de build.
 - **Fait** : ajout de `docs/modele-operation.yml` (modèle durci : actions `actions/checkout` et `subosito/flutter-action` épinglées à un SHA, `persist-credentials: false`, jeton limité aux étapes de checkout et de push, analyse et compilation sans jeton, logs publics limités à des statuts et compteurs, détail dans la branche privée `maj-results` de `H_BIBLE`) ; mise à jour de `docs/WORKFLOWS.md` : règle de travail, état des 16 workflows déjà présents (copies non durcies).
