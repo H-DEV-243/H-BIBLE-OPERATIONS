@@ -1,0 +1,134 @@
+name: "EXPORT — Table des versets H-BIBLE en CSV"
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - ".github/workflows/export_bible_csv.yml"
+      - "export_bible_csv_trigger.txt"
+
+permissions:
+  contents: read
+
+jobs:
+  export:
+    name: Exporter uniquement h_bible
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Récupérer H_BIBLE (branche main)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: "H-DEV-243/H_BIBLE"
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: main
+          path: h-bible
+          sparse-checkout: |
+            assets/h_bible.db
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Exporter la seule table h_bible en CSV
+        id: export
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import csv
+          import os
+          import sqlite3
+          from pathlib import Path
+
+          database = Path("h-bible/assets/h_bible.db")
+          if not database.is_file():
+              raise SystemExit("ECHEC : base SQLite introuvable dans le checkout.")
+
+          uri = database.resolve().as_uri() + "?mode=ro"
+          connection = sqlite3.connect(uri, uri=True)
+          try:
+              table = connection.execute(
+                  "SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?",
+                  ("h_bible",),
+              ).fetchone()
+              if table is None:
+                  raise SystemExit("ECHEC : la table h_bible n'existe pas dans cette base.")
+
+              columns = [
+                  row[1]
+                  for row in connection.execute('PRAGMA table_info("h_bible")')
+              ]
+              if not columns:
+                  raise SystemExit("ECHEC : aucune colonne détectée dans h_bible.")
+
+              expected_rows = connection.execute(
+                  'SELECT COUNT(*) FROM "h_bible"'
+              ).fetchone()[0]
+              if expected_rows <= 0:
+                  raise SystemExit("ECHEC : la table h_bible est vide.")
+
+              output = Path(os.environ["RUNNER_TEMP"]) / "bible_versets.csv"
+              cursor = connection.execute('SELECT * FROM "h_bible"')
+              written = 0
+              with output.open("w", encoding="utf-8-sig", newline="") as stream:
+                  writer = csv.writer(stream, quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
+                  writer.writerow(columns)
+                  while True:
+                      batch = cursor.fetchmany(5000)
+                      if not batch:
+                          break
+                      writer.writerows(batch)
+                      written += len(batch)
+
+              if written != expected_rows:
+                  raise SystemExit(
+                      f"ECHEC : {written} lignes exportées sur {expected_rows} attendues."
+                  )
+
+              size = output.stat().st_size
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as result:
+                  result.write(f"rows={written}\n")
+                  result.write(f"columns={len(columns)}\n")
+                  result.write(f"bytes={size}\n")
+
+              print(
+                  f"Export CSV validé : {written} lignes, "
+                  f"{len(columns)} colonnes, {size} octets."
+              )
+          finally:
+              connection.close()
+          PY
+
+      - name: Enregistrer le CSV dans la branche privée maj-results
+        shell: bash
+        env:
+          GH_PRIVATE_TOKEN: ${{ secrets.GH_PRIVATE_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_PRIVATE_TOKEN" ]; then
+            echo "ECHEC : le secret GH_PRIVATE_TOKEN est absent."
+            exit 1
+          fi
+
+          cd h-bible
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git remote set-url origin "https://x-access-token:$GH_PRIVATE_TOKEN@github.com/H-DEV-243/H_BIBLE.git"
+          git fetch --no-tags origin refs/heads/maj-results:refs/remotes/origin/maj-results
+          git checkout --force -B maj-results refs/remotes/origin/maj-results
+
+          mkdir -p exports
+          cp "$RUNNER_TEMP/bible_versets.csv" exports/bible_versets.csv
+          git add -- exports/bible_versets.csv
+
+          if git diff --cached --quiet; then
+            echo "Le CSV est déjà à jour."
+          else
+            git commit -q -m "data: export CSV de la table h_bible"
+            git push -q origin HEAD:refs/heads/maj-results
+            echo "CSV enregistré dans H_BIBLE/maj-results."
+          fi
+
+          echo "Fichier privé : https://github.com/H-DEV-243/H_BIBLE/blob/maj-results/exports/bible_versets.csv" >> "$GITHUB_STEP_SUMMARY"
+          echo "Lignes exportées : ${{ steps.export.outputs.rows }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Colonnes exportées : ${{ steps.export.outputs.columns }}" >> "$GITHUB_STEP_SUMMARY"
