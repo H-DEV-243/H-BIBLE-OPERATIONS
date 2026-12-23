@@ -1,0 +1,55 @@
+name: "Diagnostic du worker h-bible-notif"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/diag_worker.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  diag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: 'H-DEV-243/H_BIBLE'
+          token: ${{ secrets.GH_PRIVATE_TOKEN }}
+          ref: 'main'
+          path: repo
+
+      - name: Interroger le serveur
+        env:
+          GH_PRIVATE_TOKEN: ${{ secrets.GH_PRIVATE_TOKEN }}
+        run: |
+          set +e
+          {
+            echo "--- adresses utilisees par l'app"
+            grep -rnoE "https://[A-Za-z0-9.-]*workers\.dev[^'\"]*" repo/lib | head -5
+            B=https://h-bible-notif.hansmbaya.workers.dev
+            for P in / /getChallenge /listChallenges; do
+              echo "--- $P"
+              if [ "$P" = "/" ]; then
+                curl -s -o r.txt -w 'http=%{http_code}\n' "$B$P"
+              else
+                curl -s -o r.txt -w 'http=%{http_code}\n' -X POST "$B$P" -H 'Content-Type: application/json' -d '{"data":{"id":"AAAAAAAA"}}'
+              fi
+              if [ "$P" != "/listChallenges" ]; then head -c 120 r.txt; else python3 -c "import json;d=json.load(open('r.txt'));print('nb=',len(d['result']['items']))" 2>/dev/null || head -c 200 r.txt; fi
+              echo
+            done
+          } > diag.txt 2>&1
+
+          git clone -q --depth 1 "https://x-access-token:$GH_PRIVATE_TOKEN@github.com/H-DEV-243/H_BIBLE.git" res
+          cp diag.txt res/diag.tmp
+          cd res
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git checkout -q -B maj-results-worker
+          rm -rf ci-results && mkdir ci-results
+          mv diag.tmp ci-results/diag.txt
+          git add -f ci-results
+          git commit -qm "ci: diagnostic worker"
+          git push -qf origin maj-results-worker
