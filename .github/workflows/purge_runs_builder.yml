@@ -1,0 +1,50 @@
+name: "Purge des exécutions ponctuelles du Builder"
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/purge_runs_builder.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Supprimer les exécutions des workflows ponctuels
+        env:
+          GH_TOKEN: ${{ secrets.GH_PRIVATE_TOKEN }}
+        run: |
+          set +e
+          REPO=H-DEV-243/H-BIBLE-BUILDER
+          GARDER='(auto_sync_firestore|deploy_web|library_playstore|release_android|release_android_aab|release_playstore|store_listing)\.yml'
+          gh api --paginate "repos/$REPO/actions/runs?per_page=100" \
+            --jq '.workflow_runs[] | select(.status=="completed") | "\(.id) \(.path)"' > runs.txt 2> erreur.txt
+          LECTURE=$?
+          grep -Ev " (\.github/workflows/$GARDER|dynamic/)" runs.txt > cibles.txt
+          OK=0; KO=0
+          while read -r id path; do
+            if gh api -X DELETE "repos/$REPO/actions/runs/$id" > /dev/null 2>> erreur.txt; then
+              OK=$((OK+1))
+            else
+              KO=$((KO+1))
+            fi
+          done < cibles.txt
+
+          echo "lecture=$LECTURE total=$(wc -l < runs.txt) supprimees=$OK echecs=$KO" > purge.txt
+          awk '{print $2}' cibles.txt | sort | uniq -c >> purge.txt
+          head -5 erreur.txt >> purge.txt
+
+          git clone -q --depth 1 "https://x-access-token:$GH_TOKEN@github.com/H-DEV-243/H_BIBLE.git" app
+          cd app
+          git config user.name "h-ci"
+          git config user.email "ci@hmbtech.dev"
+          git checkout -q -B maj-results
+          rm -rf ci-results && mkdir ci-results
+          cp ../purge.txt ci-results/
+          git add -f ci-results
+          git commit -qm "ci: résultats purge"
+          git push -qf origin maj-results
