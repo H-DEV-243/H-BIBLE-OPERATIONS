@@ -49,6 +49,15 @@ jobs:
             if (!account.project_id || !account.client_email || !account.private_key) {
               throw new Error('Le compte de service ne contient pas project_id, client_email et private_key.');
             }
+            account.private_key = String(account.private_key)
+              .replace(/\\n/g, '\n')
+              .replace(/\\r/g, '\r')
+              .replace(/\r\n/g, '\n')
+              .trim();
+            if (!/^-----BEGIN (?:RSA )?PRIVATE KEY-----/.test(account.private_key) ||
+                !/-----END (?:RSA )?PRIVATE KEY-----$/.test(account.private_key)) {
+              throw new Error('La clé privée du secret est présente, mais son format PEM est invalide ou incomplet.');
+            }
             if (account.project_id !== 'h-bible') {
               throw new Error('Projet inattendu : le compte de service ne cible pas h-bible.');
             }
