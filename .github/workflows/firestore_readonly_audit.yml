@@ -91,10 +91,29 @@ jobs:
               // Inventorier tous les documents de la collection config sans afficher leurs valeurs.
               const configDocsSnap = await db.collection('config').get();
               console.log('COLLECTION config : ' + configDocsSnap.size + ' document(s) trouvé(s)');
+              function firestoreType(value) {
+                if (value === null) return 'null';
+                if (value === undefined) return 'undefined';
+                if (value instanceof Date) return 'date';
+                if (value && typeof value.toDate === 'function' && typeof value.toMillis === 'function') return 'timestamp';
+                if (value && typeof value.latitude === 'number' && typeof value.longitude === 'number') return 'geopoint';
+                if (value && typeof value.path === 'string' && typeof value.get === 'function') return 'reference';
+                if (Buffer.isBuffer(value)) return 'bytes';
+                if (Array.isArray(value)) {
+                  const types = [...new Set(value.map(firestoreType))].sort();
+                  return 'array<' + (types.join('|') || 'empty') + '>';
+                }
+                if (typeof value === 'object') return 'map';
+                return typeof value;
+              }
+
               for (const configDoc of configDocsSnap.docs) {
-                const fields = Object.keys(configDoc.data() || {}).sort();
+                const data = configDoc.data() || {};
+                const fields = Object.keys(data).sort();
                 console.log('  document config/' + configDoc.id + ' : ' + fields.length + ' champ(s)');
-                console.log('    champs : ' + (fields.join(', ') || '(aucun)'));
+                for (const field of fields) {
+                  console.log('    ' + field + ' : ' + firestoreType(data[field]));
+                }
               }
 
               const notificationsSnap = await db.collection('global_notifications')
