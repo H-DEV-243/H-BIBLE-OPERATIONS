@@ -1,1 +1,1 @@
-Déclenchement manuel de l'audit Firestore en lecture seule. Aucun document ne doit être modifié.
+Relance de l'audit Firestore en lecture seule après normalisation PEM. Aucun document ne doit être modifié.
