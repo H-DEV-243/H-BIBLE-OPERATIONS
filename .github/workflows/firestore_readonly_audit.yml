@@ -88,6 +88,15 @@ jobs:
               console.log('  dev_photo_url configurée : ' + Boolean(branding.dev_photo_url));
               console.log('  update_url configurée : ' + Boolean(branding.update_url));
 
+              // Inventorier tous les documents de la collection config sans afficher leurs valeurs.
+              const configDocsSnap = await db.collection('config').get();
+              console.log('COLLECTION config : ' + configDocsSnap.size + ' document(s) trouvé(s)');
+              for (const configDoc of configDocsSnap.docs) {
+                const fields = Object.keys(configDoc.data() || {}).sort();
+                console.log('  document config/' + configDoc.id + ' : ' + fields.length + ' champ(s)');
+                console.log('    champs : ' + (fields.join(', ') || '(aucun)'));
+              }
+
               const notificationsSnap = await db.collection('global_notifications')
                 .orderBy('timestamp', 'desc').limit(100).get();
               const notificationGroups = new Map();
