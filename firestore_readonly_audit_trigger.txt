@@ -1,1 +1,1 @@
-Relance du contrôle Firestore en lecture seule après renouvellement du secret FBASE_AC_SDK. Aucun document ne doit être modifié.
+Inventaire en lecture seule de tous les documents de configuration Firestore.
