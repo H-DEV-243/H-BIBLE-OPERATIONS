@@ -4,6 +4,13 @@ Une entrée par tâche, la plus récente en haut. Utiliser exclusivement GMT (UT
 
 <!-- NOUVELLES ENTRÉES CI-DESSOUS -->
 
+### 2026-12-27 22:48 GMT — GPT-6 — diagnostic Firebase
+- **Demande de Hans** : créer dans H-BIBLE-OPERATIONS un workflow utilisant le secret `FBASE_AC_SDK` pour vérifier Firestore, sans modifier les données.
+- **Fait** : ajout de `.github/workflows/firestore_readonly_audit.yml` et de `firestore_readonly_audit_trigger.txt` sur `maj-test`. Le contrôle cible le projet Firebase `h-bible`, la base Firestore `config`, le document `config/branding`, les 100 dernières notifications et jusqu'à 5 000 documents utilisateurs pour compter les tokens FCM répétés. Il ne journalise ni clé, ni token, ni contenu des notifications.
+- **Vérifié** : le secret est transmis à GitHub Actions et son JSON est lisible ; le `project_id` correspond à `h-bible`. Deux exécutions ont échoué à l'initialisation Firebase avec une clé privée PEM invalide. La normalisation des retours à la ligne échappés n'a pas corrigé le problème. L'authentification n'ayant pas abouti, aucune lecture de document Firestore n'a été effectuée. Aucune écriture n'a été exécutée.
+- **Fichiers** : `.github/workflows/firestore_readonly_audit.yml`, `firestore_readonly_audit_trigger.txt`, `docs/WORKFLOWS.md`, `docs/ai/AI_CHANGELOG.md`.
+- **Suite nécessaire** : remplacer la valeur de `FBASE_AC_SDK` par un nouveau fichier JSON de compte de service Firebase valide, téléchargé depuis Google Cloud pour le projet `h-bible`. Ne pas coller la clé dans une conversation ni dans le dépôt. Puis relancer le workflow depuis la branche `maj-test`.
+
 ### 2026-12-22 13:53 GMT — ChatGPT (GPT-6) — build
 - **Demande de Hans** : créer un workflow qui convertit en CSV la table des versets de la base biblique, sans exporter les autres tables.
 - **Fait** : ajout de `.github/workflows/export_bible_csv.yml` et de son déclencheur. Le workflow récupère uniquement `assets/h_bible.db` depuis `H-DEV-243/H_BIBLE@main`, ouvre SQLite en lecture seule, vérifie la présence de la table `h_bible`, puis exporte toutes ses colonnes et lignes en `bible_versets.csv` UTF-8 avec BOM. Le CSV est poussé dans `H_BIBLE`, branche privée `maj-results`, chemin `exports/bible_versets.csv`. Le catalogue des workflows est mis à jour.
