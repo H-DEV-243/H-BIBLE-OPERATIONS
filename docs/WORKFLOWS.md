@@ -32,7 +32,7 @@ Le secret `GH_PRIVATE_TOKEN` doit permettre la lecture de `H_BIBLE` et l'écritu
 |---|---|---|
 | `firestore_readonly_audit.yml` | Vérifie le secret `FBASE_AC_SDK`, l'accès au projet Firebase `h-bible` et à la base Firestore `config`. Lit `config/branding`, les 100 notifications les plus récentes de `global_notifications` et jusqu'à 5 000 documents de `users` pour compter les tokens FCM répétés. N'affiche aucune valeur de token, clé privée, titre, corps ou payload de notification. Aucune écriture Firestore. | Push sur `maj-test` touchant le workflow ou `firestore_readonly_audit_trigger.txt` |
 
-Le secret `FBASE_AC_SDK` doit contenir le JSON du compte de service Firebase (ou son encodage Base64). Le workflow vérifie que le projet ciblé est bien `h-bible`. Les logs du dépôt étant publics, seuls des statuts, versions et compteurs sont affichés. Des contenus de notification identiques sont signalés comme répétitions possibles, pas comme preuve de double envoi.
+Le secret `FBASE_AC_SDK` doit contenir le JSON du compte de service Firebase (ou son encodage Base64), avec une clé privée PEM valide. Le workflow vérifie que le projet ciblé est bien `h-bible`. Les logs du dépôt étant publics, seuls des statuts, versions et compteurs sont affichés. Des contenus de notification identiques sont signalés comme répétitions possibles, pas comme preuve de double envoi. **Premier contrôle exécuté : échec d'authentification**, car la clé privée contenue dans le secret est rejetée comme PEM invalide, même après normalisation des retours à la ligne. Aucune lecture de document Firestore n'a donc abouti et aucune donnée n'a été modifiée.
 
 ## Anciens workflows de `maj-test` (Builder)
 
