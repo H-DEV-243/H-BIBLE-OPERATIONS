@@ -1,0 +1,126 @@
+name: "FIREBASE — Vérification Firestore (lecture seule)"
+
+on:
+  push:
+    branches: [maj-test]
+    paths:
+      - ".github/workflows/firestore_readonly_audit.yml"
+      - "firestore_readonly_audit_trigger.txt"
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Vérifier les accès et les données Firestore
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Installer Node.js
+        run: |
+          node --version
+          npm --version
+
+      - name: Installer Firebase Admin SDK
+        run: npm install --no-save --no-package-lock firebase-admin@13.5.0
+
+      - name: Lire Firestore en lecture seule
+        env:
+          FBASE_AC_SDK: ${{ secrets.FBASE_AC_SDK }}
+        run: |
+          node <<'NODE'
+          const crypto = require('node:crypto');
+          const { initializeApp, cert } = require('firebase-admin/app');
+          const { getFirestore } = require('firebase-admin/firestore');
+
+          function loadServiceAccount() {
+            const raw = process.env.FBASE_AC_SDK;
+            if (!raw) throw new Error('Secret FBASE_AC_SDK absent ou vide.');
+            let account;
+            try {
+              account = JSON.parse(raw);
+            } catch {
+              try {
+                account = JSON.parse(Buffer.from(raw, 'base64').toString('utf8'));
+              } catch {
+                throw new Error('FBASE_AC_SDK ne contient pas un JSON de compte de service valide (ni en Base64).');
+              }
+            }
+            if (!account.project_id || !account.client_email || !account.private_key) {
+              throw new Error('Le compte de service ne contient pas project_id, client_email et private_key.');
+            }
+            if (account.project_id !== 'h-bible') {
+              throw new Error('Projet inattendu : le compte de service ne cible pas h-bible.');
+            }
+            return account;
+          }
+
+          function fingerprint(value) {
+            return crypto.createHash('sha256').update(value).digest('hex');
+          }
+
+          (async () => {
+            let app;
+            try {
+              const serviceAccount = loadServiceAccount();
+              app = initializeApp({ credential: cert(serviceAccount), projectId: 'h-bible' });
+              const db = getFirestore(app, 'config');
+
+              console.log('AUTHENTIFICATION : OK');
+              console.log('PROJET : h-bible');
+              console.log('BASE FIRESTORE : config');
+
+              const brandingSnap = await db.collection('config').doc('branding').get();
+              if (!brandingSnap.exists) throw new Error('Document config/branding introuvable.');
+              const branding = brandingSnap.data() || {};
+              console.log('CONFIG config/branding : OK');
+              console.log('  required_version : ' + (branding.required_version || '(absent)'));
+              console.log('  logo_url configurée : ' + Boolean(branding.logo_url));
+              console.log('  dev_photo_url configurée : ' + Boolean(branding.dev_photo_url));
+              console.log('  update_url configurée : ' + Boolean(branding.update_url));
+
+              const notificationsSnap = await db.collection('global_notifications')
+                .orderBy('timestamp', 'desc').limit(100).get();
+              const notificationGroups = new Map();
+              for (const doc of notificationsSnap.docs) {
+                const d = doc.data() || {};
+                const key = fingerprint(JSON.stringify([
+                  d.title || '', d.body || '', d.payload || ''
+                ]));
+                notificationGroups.set(key, (notificationGroups.get(key) || 0) + 1);
+              }
+              const repeatedNotificationGroups = [...notificationGroups.values()].filter(n => n > 1);
+              const repeatedNotificationEntries = repeatedNotificationGroups.reduce((sum, n) => sum + n - 1, 0);
+              const newestNotification = notificationsSnap.docs[0]?.data()?.timestamp;
+              console.log('NOTIFICATIONS : ' + notificationsSnap.size + ' document(s) récent(s) examinés (maximum 100)');
+              console.log('  groupes de contenus identiques : ' + repeatedNotificationGroups.length);
+              console.log('  entrées supplémentaires dans ces groupes : ' + repeatedNotificationEntries);
+              console.log('  dernière date : ' + (newestNotification?.toDate ? newestNotification.toDate().toISOString() : '(indisponible)'));
+              console.log('  Note : un contenu identique ne prouve pas à lui seul un double envoi.');
+
+              const usersSnap = await db.collection('users').select('fcmToken').limit(5000).get();
+              const tokenCounts = new Map();
+              let tokenDocuments = 0;
+              for (const doc of usersSnap.docs) {
+                const token = doc.get('fcmToken');
+                if (typeof token === 'string' && token.length > 0) {
+                  tokenDocuments++;
+                  const hash = fingerprint(token);
+                  tokenCounts.set(hash, (tokenCounts.get(hash) || 0) + 1);
+                }
+              }
+              const duplicateTokenGroups = [...tokenCounts.values()].filter(n => n > 1);
+              const duplicateTokenEntries = duplicateTokenGroups.reduce((sum, n) => sum + n - 1, 0);
+              console.log('TOKENS FCM : ' + tokenDocuments + ' token(s) dans ' + usersSnap.size + ' document(s) utilisateur examinés (maximum 5000)');
+              console.log('  tokens uniques : ' + tokenCounts.size);
+              console.log('  groupes de tokens répétés : ' + duplicateTokenGroups.length);
+              console.log('  occurrences supplémentaires : ' + duplicateTokenEntries);
+              console.log('AUDIT TERMINÉ : aucune écriture Firestore effectuée.');
+            } catch (error) {
+              console.error('ÉCHEC DU CONTRÔLE : ' + (error?.message || 'erreur inconnue'));
+              process.exitCode = 1;
+            } finally {
+              if (app) await app.delete().catch(() => {});
+            }
+          })();
+          NODE
