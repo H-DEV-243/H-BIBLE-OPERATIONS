@@ -1,1 +1,2 @@
 Inventaire en lecture seule de tous les documents de configuration Firestore.
+Audit des types des 14 champs config/branding
